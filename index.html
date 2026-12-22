@@ -1,0 +1,2827 @@
+**Cambios, en esquema**
+- Empuje en invulnerabilidad:
+  - `triggerBreach` llama a `pushAwayUnits`.
+  - Cada enemigo a menos de 4 casillas es empujado hasta 4 casillas hacia fuera, por casillas libres.
+  - Los rovers veloces tampoco pueden empujarte mientras dura la invulnerabilidad.
+- Bug del rover veloz:
+  - El BFS se cortaba a 900 pasos, así que a larga distancia no llegaba a la meta y el rover se quedaba quieto.
+  - Ahora el límite es 2500 pasos y, si el BFS falla, usa un paso voraz hacia el rover.
+  - Al tocarte, el rover veloz ya no entra en tu casilla: se queda pegado y ataca.
+- Velocidad a distancia:
+  - Todos los rovers, incluidos los veloces, ganan hasta 2,5× de velocidad al pasar de 50 casillas de ti.
+  - Esa ventaja se pierde gradualmente (unos 2 s) al volver a menos de 50 casillas.
+- Escudo nocturno:
+  - De noche el escudo pierde 1 punto cada 1,2 s, sin importar si tienes batería.
+  - La batería cercana sigue recargando el escudo y compensa el consumo si es suficiente.
+  - Al llegar a cero aparece `SHIELD DEPLETED`.
+- Trade-offs:
+  - Con muchos rovers veloces lejanos el BFS puede notarse en FPS; si pasa, bajaría el límite o compartiría rutas.
+  - El empuje solo mueve a las unidades a casillas vacías, así que las que están pegadas a muros quedan donde están.
+
+html
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ROVER-9: GRID PROTOCOL</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body {
+    width:100%; height:100%; overflow:hidden; background:#000;
+    font-family:'Courier New', Courier, monospace;
+    color:#fff; user-select:none; -webkit-user-select:none;
+  }
+  canvas { display:block; position:absolute; top:0; left:0;
+    image-rendering:pixelated; image-rendering:crisp-edges; }
+  #hud { position:absolute; inset:0; pointer-events:none;
+    text-transform:uppercase; letter-spacing:1px; }
+  .panel { position:absolute; font-size:11px; line-height:1.6; }
+  #hudTL { top:14px; left:14px; }
+  #hudTR { top:14px; right:14px; text-align:right; }
+  #hudBL { bottom:14px; left:14px; color:#666; font-size:9px; letter-spacing:1px; }
+  #hudBR { bottom:14px; right:14px; display:flex; gap:10px;
+    align-items:center; pointer-events:auto; }
+  .stat { display:flex; justify-content:space-between; width:180px; gap:10px; }
+  .lbl { color:#666; font-size:9px; }
+  .val { color:#fff; font-size:12px; font-weight:bold; }
+  .pips { display:inline-flex; gap:2px; vertical-align:middle; }
+  .pip { width:7px; height:7px; border:1px solid #444;
+    display:inline-block; background:#000; }
+  .pip.on { background:#fff; border-color:#fff; }
+  #zone { font-weight:bold; }
+  #alert {
+    position:absolute; top:110px; right:14px;
+    font-size:10px; letter-spacing:2px; color:#fff;
+    background:#000; border:1px solid #333;
+    padding:4px 10px; opacity:0; transition:opacity .25s;
+    white-space:nowrap; z-index:3;
+  }
+  #alert.show { opacity:1; }
+  #waveAlert {
+    position:absolute; top:100px; left:50%; transform:translateX(-50%);
+    font-size:18px; letter-spacing:6px; padding:11px 26px;
+    border:2px solid #fff; background:#000; color:#fff;
+    opacity:0; transition:opacity .2s; white-space:nowrap;
+    font-weight:bold; pointer-events:none; text-transform:uppercase;
+    z-index:3;
+  }
+  #waveAlert.show { opacity:1; }
+  #waveAlert.intense {
+    background:#fff; color:#000;
+    animation:pulseAlert .35s ease-in-out infinite alternate;
+  }
+  @keyframes pulseAlert { from { transform:translateX(-50%) scale(1); } to { transform:translateX(-50%) scale(1.06); } }
+  .overlay { position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center;
+    background:rgba(0,0,0,.9); z-index:10;
+    text-align:center; letter-spacing:3px; }
+  .overlay.hidden { display:none; }
+  .title { font-size:clamp(28px,7vw,64px); font-weight:bold; letter-spacing:8px; }
+  .subtitle { font-size:clamp(10px,2vw,16px); color:#888; margin-top:8px; letter-spacing:6px; }
+  .hint { font-size:clamp(9px,1.4vw,12px); color:#fff; margin-top:40px;
+    letter-spacing:3px; animation:blink 1.4s steps(2) infinite; }
+  @keyframes blink { 50% { opacity:.25; } }
+  button { font-family:inherit; font-size:9px; letter-spacing:1px;
+    background:#000; color:#fff; border:1px solid #444;
+    padding:5px 9px; cursor:pointer; text-transform:uppercase; }
+  button:hover { background:#fff; color:#000; }
+  input[type=range] { width:80px; height:16px; accent-color:#fff;
+    background:#000; cursor:pointer; }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+
+<div id="hud">
+  <div id="hudTL" class="panel">
+    <div class="stat"><span class="lbl">MINERALS</span><span class="val" id="hMinerals">0</span></div>
+    <div class="stat"><span class="lbl">SHIELD</span><span class="pips" id="hShield"></span></div>
+    <div class="stat"><span class="lbl">HULL</span><span class="pips" id="hHealth"></span></div>
+    <div class="stat"><span class="lbl">ZONE</span><span class="val" id="zone">DAY</span></div>
+  </div>
+  <div id="hudTR" class="panel">
+    <div class="stat" style="justify-content:flex-end;"><span class="lbl">BATTERIES</span><span class="val" id="hBat">0</span></div>
+    <div class="stat" style="justify-content:flex-end;"><span class="lbl">CHARGE</span><span class="val" id="hEnergy">0</span></div>
+    <div class="stat" style="justify-content:flex-end;"><span class="lbl">SPACE DEBRIS</span><span class="val" id="hDebris">0%</span></div>
+  </div>
+  <div id="hudBL" class="panel">
+    WASD MOVE &nbsp;·&nbsp; P MINE &nbsp;·&nbsp; K FIRE &nbsp;·&nbsp; O WALL &nbsp;·&nbsp; I BATTERY &nbsp;·&nbsp; R RESTART
+  </div>
+  <div id="hudBR" class="panel">
+    <button id="muteBtn">SOUND ON</button>
+    <input type="range" id="vol" min="0" max="100" value="50" aria-label="Volume">
+  </div>
+</div>
+
+<div id="alert"></div>
+<div id="waveAlert"></div>
+
+<div id="startOverlay" class="overlay">
+  <div class="title">ROVER-9</div>
+  <div class="subtitle">GRID PROTOCOL</div>
+  <div class="hint">PRESS ANY KEY TO INITIALIZE</div>
+</div>
+
+<div id="overOverlay" class="overlay hidden">
+  <div class="title">SIGNAL LOST</div>
+  <div class="subtitle">ROVER-9 OFFLINE</div>
+  <div class="hint">PRESS R TO REINITIALIZE</div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+/* ================================================================
+   CONSTANTS
+   ================================================================ */
+const TILE  = 32;
+const CHUNK = 16;
+const SPAWN_TILE_X = 8;
+const SPAWN_TILE_Y = 8;
+
+const BAND_SPEED  = 24;
+const BAND_PERIOD = 60;
+const BAND_WIDTH  = BAND_SPEED * BAND_PERIOD;
+const BAND_OFFSET = -448;
+
+const ROVER_HALF = 10;
+const MOVE_INTERVAL = 0.07;
+const MINE_PER_PRESS = 0.25;
+const WALL_COST = 1;
+const BATTERY_COST = 3;
+const MAX_SHIELD = 12;
+const MAX_HEALTH = 5;
+const BATTERY_MAX = 100;
+const BATTERY_LAYER_COST = 10;
+const BATTERY_RANGE = 112;
+const DAY_REGEN_INTERVAL    = 1.1;
+const NIGHT_CHARGE_INTERVAL = 0.5;
+const NIGHT_DRAIN_INTERVAL  = 1.2;   // s por punto de escudo perdido de noche
+
+/* Rotura de escudo: invulnerabilidad + empuje */
+const BREACH_INVULN = 1.0;
+const BREACH_PUSH_RADIUS = 4;        // casillas
+const BREACH_PUSH_TILES = 4;         // casillas que se empujan
+
+const WAVE_DURATION = 30;
+
+/* Proyectiles no-basura */
+const PLAYER_SHOT_SPEED = 460;
+const ENEMY_HP = 8;
+const ARMORED_HP = 5;
+const ENEMY_MOVE_CD = 0.35;
+const ENEMY_SHOOT_CD = 2.0;
+const ENEMY_WALL_CD = 2.2;
+const ENEMY_SHOT_SPEED = 330;
+const ENEMY_TRAP_DELAY = 1.0;
+const ENEMY_TRAP_REWARD = 50;
+const ENEMY_KILL_REWARD = 3;
+const ARMORED_CONTACT_CD = 1.0;
+const TRAP_BFS_MAX = 300;
+
+/* Velocidad a distancia: todos los rovers se aceleran lejos del jugador */
+const FAR_DISTANCE = 50;             // casillas
+const FAR_BOOST_MAX = 1.5;           // velocidad extra máxima (2,5x)
+const FAR_BOOST_RATE = 0.5;          // boost/s al subir o bajar (~2 s)
+
+/* Rover veloz */
+const SPEED_HP = 6;
+const SPEED_MOVE_CD_DAY = 0.1;
+const SPEED_MOVE_CD_NIGHT = ENEMY_MOVE_CD;
+const SPEED_CONTACT_CD = 1.0;
+const SPEED_PUSH_TILES = 4;
+const SPEED_BOUNCE_TIME = 0.3;
+const SPEED_BFS_MAX = 2500;
+const SPEED_FIRST_WAVE = 4;
+const SPEED_EVERY_WAVES = 4;
+const SPEED_KILL_REWARD = 5;
+
+/* Wall explosion on trap */
+const WALL_EXPLOSION_CAP = 25;
+const SHARD_SPEED = 285;
+const SHARD_LIFE = 1.0;
+const SHARD_PLAYER_GRACE = 0.3;
+
+/* Armored rovers: +1 extra every N waves (cumulative) */
+const ARMORED_EXTRA_EVERY = 3;
+
+/* Chain explosions */
+const BLAST_RADIUS = 4;
+const BATTERY_SHARD_COUNT = 8;
+const BATTERY_SHARD_SPEED = 370;
+const BATTERY_SHARD_LIFE = 1.4;
+
+/* Basura espacial — calculada por celdas alrededor del rover */
+const DEBRIS_CELL = 16;
+const DEBRIS_RADIUS = 500;
+const DEBRIS_WEIGHT_WALL = 1;
+const DEBRIS_WEIGHT_ROVER = 2;
+const DEBRIS_WEIGHT_BATTERY = 3;
+const DEBRIS_LIFE = 10;
+const DEBRIS_RATE_PER_WEIGHT = 25;
+const DEBRIS_MAX_RATE = 1000;
+const DEBRIS_MAX_ALIVE = 800;
+const DEBRIS_MAX_PER_FRAME = 50;
+const DEBRIS_BURST_PER_WEIGHT = 6;
+const DEBRIS_SCATTER_TILES = 2;
+const DEBRIS_LIMIT = 40;
+const DEBRIS_REFRESH = 0.25;
+const DEBRIS_MIN_PLAYER_DIST = 40;
+const DEBRIS_SIZE = 10;
+const DEBRIS_SPEED_MIN = 20;
+const DEBRIS_SPEED_MAX = 60;
+
+/* ================================================================
+   GLOBALS
+   ================================================================ */
+const canvas = document.getElementById('cv');
+const ctx = canvas.getContext('2d');
+let vw = 0, vh = 0, dpr = 1;
+
+const chunks = new Map();
+let batteryList = [];
+let rover = null;
+let enemies = [];
+let cam = { x: 0, y: 0 };
+let projectiles = [];
+let particles = [];
+let rings = [];
+let stars = [];
+
+/* Basura espacial */
+let debrisCells = new Map();
+let debris = [];
+let debrisLocal = { density: 0, nearby: [] };
+let debrisRefreshT = 0;
+let debrisAccum = 0;
+
+let held = new Set();
+let order = [];
+let keys = { o: false, i: false };
+let facing = { x: 1, y: 0 };
+let moveCooldown = 0;
+
+let lastWallTile = null;
+let lastBatteryTile = null;
+
+let state = null;
+let intensity = 0;
+let musicStep = 0;
+let nextNoteTime = 0;
+let musicTimer = null;
+
+let lastShield = -1, lastHealth = -1, lastMinerals = -1;
+let lastZone = '', lastBatCount = -1, lastBatEnergy = -1, lastDebris = -1;
+let alertTimer = 0;
+let lastInNight = false;
+
+const wave = {
+  active: false,
+  timeLeft: 0,
+  nextWaveT: 6.0,
+  number: 0,
+  type: 'light'
+};
+
+const DIRMAP = {
+  'KeyW':'u','ArrowUp':'u','KeyS':'d','ArrowDown':'d',
+  'KeyA':'l','ArrowLeft':'l','KeyD':'r','ArrowRight':'r'
+};
+const DIRVEC = { u:{x:0,y:-1}, d:{x:0,y:1}, l:{x:-1,y:0}, r:{x:1,y:0} };
+
+/* Fuentes que pueden detonar baterías (la basura no) */
+const BATTERY_TRIGGER_SOURCES = new Set(['player', 'rover', 'battery']);
+
+/* ================================================================
+   UTIL
+   ================================================================ */
+const clamp = (v,a,b) => v<a?a:v>b?b:v;
+const rnd = (a,b) => a + Math.random()*(b-a);
+const rndi = (a,b) => Math.floor(a + Math.random()*(b-a+1));
+
+/* ================================================================
+   DAY / NIGHT
+   ================================================================ */
+function bandAt(worldX) {
+  return Math.floor((worldX + state.time * BAND_SPEED - BAND_OFFSET) / BAND_WIDTH);
+}
+function isNightAt(worldX) { return (bandAt(worldX) & 1) === 1; }
+function roverIsNight() { return isNightAt(rover.x); }
+
+/* ================================================================
+   CHUNKED INFINITE WORLD
+   ================================================================ */
+function chunkHash(cx, cy) {
+  let h = (cx * 374761393 + cy * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0);
+}
+function seededRng(seed) {
+  let s = seed >>> 0;
+  return function() {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function generateChunk(cx, cy) {
+  const arr = new Array(CHUNK * CHUNK).fill(null);
+  const rng = seededRng(chunkHash(cx, cy));
+  const numClusters = 1 + Math.floor(rng() * 2);
+  for (let c = 0; c < numClusters; c++) {
+    const baseX = Math.floor(rng() * CHUNK);
+    const baseY = Math.floor(rng() * CHUNK);
+    const size = 3 + Math.floor(rng() * 4);
+    const stack = [[baseX, baseY]];
+    const placed = new Set();
+    let count = 0;
+    while (stack.length > 0 && count < size) {
+      const [x, y] = stack.pop();
+      if (x < 0 || x >= CHUNK || y < 0 || y >= CHUNK) continue;
+      const key = x + ',' + y;
+      if (placed.has(key)) continue;
+      placed.add(key);
+      const tx = cx * CHUNK + x;
+      const ty = cy * CHUNK + y;
+      if (Math.abs(tx - SPAWN_TILE_X) <= 3 && Math.abs(ty - SPAWN_TILE_Y) <= 3) continue;
+      if (!arr[y * CHUNK + x]) {
+        arr[y * CHUNK + x] = { t: 'mineral', prog: 0 };
+        count++;
+      }
+      const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+      for (const [dx, dy] of dirs) {
+        if (rng() < 0.65) stack.push([x + dx, y + dy]);
+      }
+    }
+  }
+  return arr;
+}
+function getChunk(cx, cy) {
+  const k = cx + ',' + cy;
+  let c = chunks.get(k);
+  if (!c) { c = generateChunk(cx, cy); chunks.set(k, c); }
+  return c;
+}
+function getTile(tx, ty) {
+  const cx = Math.floor(tx / CHUNK);
+  const cy = Math.floor(ty / CHUNK);
+  const lx = tx - cx * CHUNK;
+  const ly = ty - cy * CHUNK;
+  return getChunk(cx, cy)[ly * CHUNK + lx];
+}
+function setTile(tx, ty, val) {
+  const cx = Math.floor(tx / CHUNK);
+  const cy = Math.floor(ty / CHUNK);
+  const lx = tx - cx * CHUNK;
+  const ly = ty - cy * CHUNK;
+  getChunk(cx, cy)[ly * CHUNK + lx] = val;
+}
+function ensureChunksAround(tx, ty) {
+  const cx = Math.floor(tx / CHUNK);
+  const cy = Math.floor(ty / CHUNK);
+  for (let dy = -2; dy <= 2; dy++)
+    for (let dx = -2; dx <= 2; dx++) getChunk(cx + dx, cy + dy);
+}
+
+/* ================================================================
+   RESIZE
+   ================================================================ */
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  vw = window.innerWidth;
+  vh = window.innerHeight;
+  canvas.width = Math.floor(vw * dpr);
+  canvas.height = Math.floor(vh * dpr);
+  canvas.style.width = vw + 'px';
+  canvas.style.height = vh + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ================================================================
+   STARFIELD
+   ================================================================ */
+function initStars() {
+  stars = [];
+  for (let i = 0; i < 620; i++) {
+    stars.push({
+      x: Math.random() * 2400,
+      y: Math.random() * 2400,
+      s: Math.random() < 0.78 ? 1 : 2,
+      a: rnd(0.25, 0.95)
+    });
+  }
+}
+
+/* ================================================================
+   RESET
+   ================================================================ */
+function reset() {
+  chunks.clear();
+  batteryList = [];
+  enemies = [];
+  projectiles = [];
+  particles = [];
+  rings = [];
+  held.clear(); order.length = 0;
+  keys.o = false; keys.i = false;
+  moveCooldown = 0;
+  lastWallTile = null;
+  lastBatteryTile = null;
+
+  rover = {
+    tileX: SPAWN_TILE_X, tileY: SPAWN_TILE_Y,
+    x: SPAWN_TILE_X * TILE + TILE / 2,
+    y: SPAWN_TILE_Y * TILE + TILE / 2,
+    shield: MAX_SHIELD, health: MAX_HEALTH,
+    regenT: 0, chargeT: 0, drainT: 0,
+    invulT: 0
+  };
+  cam.x = rover.x;
+  cam.y = rover.y;
+  facing = { x: 1, y: 0 };
+
+  debrisCells = new Map();
+  debris = [];
+  debrisLocal = { density: 0, nearby: [] };
+  debrisRefreshT = 0;
+  debrisAccum = 0;
+
+  state = {
+    minerals: 0, time: 0,
+    flash: 0, shake: 0,
+    over: false, started: false,
+    breachT: 0
+  };
+
+  wave.active = false;
+  wave.timeLeft = 0;
+  wave.nextWaveT = 6.0;
+  wave.number = 0;
+  wave.type = 'light';
+  lastInNight = roverIsNight();
+
+  lastShield = -1; lastHealth = -1; lastMinerals = -1;
+  lastZone = ''; lastBatCount = -1; lastBatEnergy = -1; lastDebris = -1;
+  alertTimer = 0; intensity = 0;
+
+  initStars();
+  ensureChunksAround(SPAWN_TILE_X, SPAWN_TILE_Y);
+
+  document.getElementById('overOverlay').classList.add('hidden');
+  updateHUD();
+}
+
+/* ================================================================
+   INPUT
+   ================================================================ */
+window.addEventListener('keydown', (e) => {
+  if (!state || !state.started) {
+    if (e.code !== 'Escape' && state) startGame();
+    return;
+  }
+  if (DIRMAP[e.code]) {
+    e.preventDefault();
+    const d = DIRMAP[e.code];
+    if (!held.has(d)) { held.add(d); order.push(d); }
+    return;
+  }
+  if (e.code === 'KeyP') {
+    e.preventDefault();
+    if (!e.repeat) mineAction();
+    return;
+  }
+  if (e.code === 'KeyK') {
+    e.preventDefault();
+    if (!e.repeat) playerShoot();
+    return;
+  }
+  if (e.code === 'KeyO') {
+    e.preventDefault();
+    if (!keys.o) {
+      keys.o = true;
+      lastWallTile = rover.tileX + ',' + rover.tileY;
+      tryBuild('wall', false);
+    }
+    return;
+  }
+  if (e.code === 'KeyI') {
+    e.preventDefault();
+    if (!keys.i) {
+      keys.i = true;
+      lastBatteryTile = rover.tileX + ',' + rover.tileY;
+      tryBuild('battery', false);
+    }
+    return;
+  }
+  if (e.code === 'KeyR') { if (state.over) reset(); }
+});
+window.addEventListener('keyup', (e) => {
+  if (DIRMAP[e.code]) {
+    const d = DIRMAP[e.code];
+    held.delete(d);
+    const i = order.indexOf(d);
+    if (i >= 0) order.splice(i, 1);
+  }
+  if (e.code === 'KeyO') { keys.o = false; lastWallTile = null; }
+  if (e.code === 'KeyI') { keys.i = false; lastBatteryTile = null; }
+});
+window.addEventListener('mousedown', () => { if (state && !state.started) startGame(); });
+window.addEventListener('blur', () => {
+  held.clear(); order.length = 0;
+  keys.o = false; keys.i = false;
+  lastWallTile = null; lastBatteryTile = null;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    held.clear(); order.length = 0;
+    keys.o = false; keys.i = false;
+    lastWallTile = null; lastBatteryTile = null;
+  }
+});
+function activeDir() { return order.length ? order[order.length - 1] : null; }
+
+function startGame() {
+  if (!state || state.started) return;
+  state.started = true;
+  document.getElementById('startOverlay').classList.add('hidden');
+  initAudio();
+  if (AU.ctx && AU.ctx.state === 'suspended') AU.ctx.resume();
+}
+
+/* ================================================================
+   PLAYER SHOOTING
+   ================================================================ */
+function playerShoot() {
+  if (!state || !state.started || state.over) return;
+
+  const nx = rover.tileX + facing.x;
+  const ny = rover.tileY + facing.y;
+  const t = getTile(nx, ny);
+  if (t && t.t === 'wall') {
+    addParticles(rover.x + facing.x * 22, rover.y + facing.y * 22, 6, 80);
+    return;
+  }
+
+  projectiles.push({
+    x: rover.x + facing.x * 18,
+    y: rover.y + facing.y * 18,
+    dx: facing.x, dy: facing.y,
+    speed: PLAYER_SHOT_SPEED,
+    life: 3,
+    friendly: true,
+    source: 'player'
+  });
+  sfx('playerShoot');
+}
+
+/* ================================================================
+   MINING — per press
+   ================================================================ */
+function mineAction() {
+  if (!state || !state.started || state.over) return;
+
+  let touchedAny = false;
+  let anyCompleted = false;
+
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const tx = rover.tileX + dx;
+      const ty = rover.tileY + dy;
+      const t = getTile(tx, ty);
+      if (!t || t.t !== 'mineral') continue;
+      touchedAny = true;
+      t.prog += MINE_PER_PRESS;
+      if (t.prog >= 1) {
+        setTile(tx, ty, null);
+        state.minerals += 1;
+        const mx = tx * TILE + TILE / 2;
+        const my = ty * TILE + TILE / 2;
+        addParticles(mx, my, 12, 130);
+        addRing(mx, my, 4, 28);
+        anyCompleted = true;
+      }
+    }
+  }
+  if (touchedAny) sfx('mineStart');
+  if (anyCompleted) sfx('mineDone');
+}
+
+/* ================================================================
+   MOVEMENT (player)
+   ================================================================ */
+function updateMovement(dt) {
+  moveCooldown -= dt;
+  const d = activeDir();
+  if (!d) { moveCooldown = 0; return; }
+  if (moveCooldown > 0) return;
+
+  const v = DIRVEC[d];
+  const nx = rover.tileX + v.x;
+  const ny = rover.tileY + v.y;
+
+  const t = getTile(nx, ny);
+  if (t && t.t === 'mineral') return;
+  if (enemies.some(e => !e.dead && e.tx === nx && e.ty === ny)) return;
+
+  rover.tileX = nx;
+  rover.tileY = ny;
+  rover.x = nx * TILE + TILE / 2;
+  rover.y = ny * TILE + TILE / 2;
+  facing.x = v.x; facing.y = v.y;
+  moveCooldown = MOVE_INTERVAL;
+  ensureChunksAround(nx, ny);
+}
+
+/* ================================================================
+   BUILDING
+   ================================================================ */
+function tryBuild(kind, silent) {
+  if (state.over || !state.started) return false;
+  const cost = kind === 'wall' ? WALL_COST : BATTERY_COST;
+  if (state.minerals < cost) {
+    if (!silent) flashAlert('NOT ENOUGH MINERALS');
+    return false;
+  }
+
+  const tx = rover.tileX;
+  const ty = rover.tileY;
+  if (getTile(tx, ty)) {
+    if (!silent) flashAlert('BLOCKED');
+    return false;
+  }
+
+  state.minerals -= cost;
+
+  if (kind === 'wall') {
+    setTile(tx, ty, { t: 'wall' });
+    sfx('wall');
+  } else {
+    const b = { t: 'battery', energy: BATTERY_MAX, tx, ty, exploded: false };
+    setTile(tx, ty, b);
+    batteryList.push(b);
+    sfx('battery');
+  }
+  const px = tx * TILE + TILE / 2;
+  const py = ty * TILE + TILE / 2;
+  addParticles(px, py, 12, 130);
+  addRing(px, py, 4, 30);
+  return true;
+}
+
+/* ================================================================
+   SHIELD / BATTERIES
+   ================================================================ */
+function updateShield(dt, inNight) {
+  if (!inNight) {
+    rover.chargeT = 0;
+    rover.drainT = 0;
+    if (rover.shield < MAX_SHIELD) {
+      rover.regenT += dt;
+      if (rover.regenT >= DAY_REGEN_INTERVAL) {
+        rover.regenT = 0;
+        rover.shield++;
+        addRing(rover.x, rover.y, 10, 30);
+        sfx('regen');
+      }
+    } else rover.regenT = 0;
+    return;
+  }
+
+  // Noche: el escudo se consume con el tiempo
+  rover.regenT = 0;
+  if (rover.shield > 0) {
+    rover.drainT += dt;
+    if (rover.drainT >= NIGHT_DRAIN_INTERVAL) {
+      rover.drainT = 0;
+      rover.shield--;
+      addParticles(rover.x, rover.y, 6, 90);
+      if (rover.shield === 0) flashAlert('SHIELD DEPLETED');
+    }
+  } else rover.drainT = 0;
+
+  // La batería compensa el consumo
+  if (rover.shield < MAX_SHIELD) {
+    let best = null, bestD = Infinity;
+    for (let i = 0; i < batteryList.length; i++) {
+      const b = batteryList[i];
+      if (b.energy < BATTERY_LAYER_COST) continue;
+      const d = Math.abs(b.tx - rover.tileX) + Math.abs(b.ty - rover.tileY);
+      if (d * TILE <= BATTERY_RANGE && d < bestD) { bestD = d; best = b; }
+    }
+    if (best) {
+      rover.chargeT += dt;
+      if (rover.chargeT >= NIGHT_CHARGE_INTERVAL) {
+        rover.chargeT = 0;
+        rover.shield = Math.min(MAX_SHIELD, rover.shield + 1);
+        best.energy = Math.max(0, best.energy - BATTERY_LAYER_COST);
+        addRing(rover.x, rover.y, 10, 30);
+        sfx('regen');
+      }
+    } else rover.chargeT = 0;
+  } else rover.chargeT = 0;
+}
+
+/* ================================================================
+   BASURA ESPACIAL
+   ================================================================ */
+function addDebrisWeight(tx, ty, w) {
+  const cx = Math.floor(tx / DEBRIS_CELL);
+  const cy = Math.floor(ty / DEBRIS_CELL);
+  const key = cx + ',' + cy;
+  let cell = debrisCells.get(key);
+  if (!cell) { cell = { cx, cy, w: 0 }; debrisCells.set(key, cell); }
+  cell.w += w;
+
+  const n = w * DEBRIS_BURST_PER_WEIGHT;
+  for (let i = 0; i < n; i++) spawnDebrisBurst(tx, ty);
+}
+
+function refreshDebris() {
+  const r2 = DEBRIS_RADIUS * DEBRIS_RADIUS;
+  let density = 0;
+  const nearby = [];
+  for (const cell of debrisCells.values()) {
+    const dx = (cell.cx + 0.5) * DEBRIS_CELL - rover.tileX;
+    const dy = (cell.cy + 0.5) * DEBRIS_CELL - rover.tileY;
+    if (dx * dx + dy * dy <= r2) {
+      density += cell.w;
+      nearby.push(cell);
+    }
+  }
+  debrisLocal.density = density;
+  debrisLocal.nearby = nearby;
+}
+
+function debrisPercent() {
+  return Math.min(100, Math.round(debrisLocal.density / DEBRIS_LIMIT * 100));
+}
+
+function pickNearbyDebrisCell() {
+  const list = debrisLocal.nearby;
+  if (list.length === 0) return null;
+  let r = Math.random() * debrisLocal.density;
+  for (const cell of list) {
+    r -= cell.w;
+    if (r <= 0) return cell;
+  }
+  return list[list.length - 1];
+}
+
+function pushDebris(x, y) {
+  const a = Math.random() * Math.PI * 2;
+  debris.push({
+    x, y,
+    dx: Math.cos(a), dy: Math.sin(a),
+    speed: rnd(DEBRIS_SPEED_MIN, DEBRIS_SPEED_MAX),
+    life: DEBRIS_LIFE
+  });
+}
+
+function spawnDebrisBurst(tx, ty) {
+  if (debris.length >= DEBRIS_MAX_ALIVE) return;
+  const ax = tx * TILE + TILE / 2 + rnd(-DEBRIS_SCATTER_TILES, DEBRIS_SCATTER_TILES) * TILE;
+  const ay = ty * TILE + TILE / 2 + rnd(-DEBRIS_SCATTER_TILES, DEBRIS_SCATTER_TILES) * TILE;
+  if (getTile(Math.floor(ax / TILE), Math.floor(ay / TILE))) return;
+  pushDebris(ax, ay);
+}
+
+function spawnDebrisTick(dt) {
+  const d = debrisLocal.density;
+  if (d <= 0) { debrisAccum = 0; return; }
+
+  const rate = Math.min(DEBRIS_MAX_RATE, d * DEBRIS_RATE_PER_WEIGHT);
+  debrisAccum += rate * dt;
+  const whole = Math.floor(debrisAccum);
+  debrisAccum -= whole;
+  const n = Math.min(whole, DEBRIS_MAX_PER_FRAME);
+
+  for (let i = 0; i < n; i++) {
+    if (debris.length >= DEBRIS_MAX_ALIVE) break;
+    const cell = pickNearbyDebrisCell();
+    if (!cell) break;
+
+    const tx = cell.cx * DEBRIS_CELL + Math.floor(Math.random() * DEBRIS_CELL);
+    const ty = cell.cy * DEBRIS_CELL + Math.floor(Math.random() * DEBRIS_CELL);
+    if (getTile(tx, ty)) continue;
+
+    const ax = tx * TILE + TILE / 2;
+    const ay = ty * TILE + TILE / 2;
+    if (Math.abs(ax - rover.x) < DEBRIS_MIN_PLAYER_DIST &&
+        Math.abs(ay - rover.y) < DEBRIS_MIN_PLAYER_DIST) continue;
+
+    pushDebris(ax, ay);
+  }
+}
+
+function updateDebris(dt) {
+  for (let i = debris.length - 1; i >= 0; i--) {
+    const d = debris[i];
+    d.life -= dt;
+    if (d.life <= 0) { debris.splice(i, 1); continue; }
+
+    const nx = d.x + d.dx * d.speed * dt;
+    const ny = d.y + d.dy * d.speed * dt;
+
+    if (Math.abs(nx - rover.x) < 15 && Math.abs(ny - rover.y) < 15) {
+      hitRover(nx, ny);
+      debris.splice(i, 1);
+      continue;
+    }
+
+    // La basura también daña a los rovers veloces
+    let hitSpeed = false;
+    for (const e of enemies) {
+      if (e.dead || !e.speed) continue;
+      if (Math.abs(nx - e.x) < 15 && Math.abs(ny - e.y) < 15) {
+        damageSpeed(e, 1);
+        hitSpeed = true;
+        break;
+      }
+    }
+    if (hitSpeed) { debris.splice(i, 1); continue; }
+
+    const t = getTile(Math.floor(nx / TILE), Math.floor(ny / TILE));
+    if (t && t.t !== 'battery') { debris.splice(i, 1); continue; }
+
+    d.x = nx; d.y = ny;
+  }
+}
+
+/* ================================================================
+   ENEMY ROVERS — spawn
+   ================================================================ */
+function spawnEnemy(kind) {
+  const armored = kind === 'armored';
+  const speed = kind === 'speed';
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 12 + Math.random() * 8;
+    const tx = rover.tileX + Math.round(Math.cos(angle) * dist);
+    const ty = rover.tileY + Math.round(Math.sin(angle) * dist);
+    if (Math.abs(tx - rover.tileX) + Math.abs(ty - rover.tileY) < 10) continue;
+    if (getTile(tx, ty)) continue;
+    ensureChunksAround(tx, ty);
+
+    const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+    if (kind === 'regular') {
+      let hasExit = false;
+      for (const [dx, dy] of dirs) {
+        if (!getTile(tx + dx, ty + dy)) { hasExit = true; break; }
+      }
+      if (!hasExit) continue;
+    } else {
+      let hasPath = false;
+      for (const [dx, dy] of dirs) {
+        const t = getTile(tx + dx, ty + dy);
+        if (!t || t.t !== 'mineral') { hasPath = true; break; }
+      }
+      if (!hasPath) continue;
+    }
+
+    if (enemies.some(e => !e.dead && e.tx === tx && e.ty === ty)) continue;
+    if (rover.tileX === tx && rover.tileY === ty) continue;
+
+    const hp = speed ? SPEED_HP : (armored ? ARMORED_HP : ENEMY_HP);
+    const en = {
+      tx, ty,
+      x: tx * TILE + TILE / 2,
+      y: ty * TILE + TILE / 2,
+      facing: { x: 1, y: 0 },
+      health: hp,
+      maxHealth: hp,
+      shootCD: 1.5,
+      wallCD: 2.5,
+      moveCD: 0,
+      attackCD: 0,
+      hitFlash: 0,
+      dead: false,
+      trapTimer: 0,
+      armored: armored,
+      speed: speed,
+      bounceT: 0,
+      bounceDir: { x: 0, y: 0 },
+      boost: 0,
+      speedMult: 1
+    };
+    enemies.push(en);
+    return en;
+  }
+  return null;
+}
+
+/* ---------- Trampa y muros (rovers normales) ---------- */
+function isEnemyTrapped(e, enemyTiles) {
+  if (e.armored || e.speed) return false;
+
+  const visited = new Set();
+  const queue = [{ tx: e.tx, ty: e.ty }];
+  visited.add(e.tx + ',' + e.ty);
+  const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+
+  while (queue.length > 0) {
+    if (visited.size >= TRAP_BFS_MAX) return false;
+    const { tx, ty } = queue.shift();
+    for (const [dx, dy] of dirs) {
+      const nx = tx + dx;
+      const ny = ty + dy;
+      const key = nx + ',' + ny;
+      if (visited.has(key)) continue;
+      if (getTile(nx, ny)) continue;
+      if (enemyTiles.has(key)) continue;
+      if (rover.tileX === nx && rover.tileY === ny) continue;
+      visited.add(key);
+      queue.push({ tx: nx, ty: ny });
+    }
+  }
+  return true;
+}
+
+function findEnclosingWalls(enemyTx, enemyTy, enemyTiles, sharedVisited) {
+  const walls = new Set();
+  const queue = [{ tx: enemyTx, ty: enemyTy }];
+  sharedVisited.add(enemyTx + ',' + enemyTy);
+  const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+
+  while (queue.length > 0) {
+    if (sharedVisited.size >= 500) break;
+    const { tx, ty } = queue.shift();
+    for (const [dx, dy] of dirs) {
+      const nx = tx + dx;
+      const ny = ty + dy;
+      const key = nx + ',' + ny;
+      const t = getTile(nx, ny);
+      if (t && t.t === 'wall') {
+        walls.add(key);
+        continue;
+      }
+      if (sharedVisited.has(key)) continue;
+      if (t) continue;
+      if (enemyTiles.has(key)) continue;
+      if (rover.tileX === nx && rover.tileY === ny) continue;
+      sharedVisited.add(key);
+      queue.push({ tx: nx, ty: ny });
+    }
+  }
+
+  const wallQueue = Array.from(walls);
+  while (wallQueue.length > 0 && walls.size < WALL_EXPLOSION_CAP) {
+    const key = wallQueue.shift();
+    const parts = key.split(',');
+    const tx = parseInt(parts[0], 10);
+    const ty = parseInt(parts[1], 10);
+    for (const [dx, dy] of dirs) {
+      const nx = tx + dx;
+      const ny = ty + dy;
+      const nkey = nx + ',' + ny;
+      if (walls.has(nkey)) continue;
+      const t = getTile(nx, ny);
+      if (t && t.t === 'wall') {
+        walls.add(nkey);
+        wallQueue.push(nkey);
+      }
+    }
+  }
+
+  return Array.from(walls);
+}
+
+function explodeWall(tx, ty) {
+  const cx = tx * TILE + TILE / 2;
+  const cy = ty * TILE + TILE / 2;
+
+  setTile(tx, ty, null);
+  addDebrisWeight(tx, ty, DEBRIS_WEIGHT_WALL);
+
+  addParticles(cx, cy, 8, 180);
+  addRing(cx, cy, 3, 22);
+
+  const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+  for (const [dx, dy] of dirs) {
+    projectiles.push({
+      x: cx + dx * 6,
+      y: cy + dy * 6,
+      dx, dy,
+      speed: SHARD_SPEED,
+      life: SHARD_LIFE,
+      friendly: false,
+      shard: true,
+      source: 'wall',
+      playerGrace: SHARD_PLAYER_GRACE
+    });
+  }
+
+  sfx('impactWall');
+  explosionDamage(tx, ty, BLAST_RADIUS);
+  detonateBatteriesNear(tx, ty, BLAST_RADIUS);
+}
+
+/* ---------- Battery explosion & chain ---------- */
+function detonateBatteriesNear(tx, ty, radius) {
+  const hits = batteryList.filter(b =>
+    !b.exploded && Math.hypot(b.tx - tx, b.ty - ty) <= radius);
+  for (const b of hits) explodeBattery(b);
+}
+
+function explodeBattery(b) {
+  if (!b || b.exploded) return;
+  b.exploded = true;
+
+  const idx = batteryList.indexOf(b);
+  if (idx >= 0) batteryList.splice(idx, 1);
+  if (getTile(b.tx, b.ty) === b) setTile(b.tx, b.ty, null);
+
+  addDebrisWeight(b.tx, b.ty, DEBRIS_WEIGHT_BATTERY);
+
+  const cx = b.tx * TILE + TILE / 2;
+  const cy = b.ty * TILE + TILE / 2;
+  addParticles(cx, cy, 120, 520);
+  addRing(cx, cy, 6, 160);
+  addRing(cx, cy, 6, 110);
+  addRing(cx, cy, 6, 60);
+  sfx('bodyHit');
+  sfx('shieldHit');
+  sfx('waveIntense');
+  state.shake = Math.min(state.shake + 22, 28);
+  state.flash = Math.min(1, state.flash + 0.7);
+
+  for (let i = 0; i < BATTERY_SHARD_COUNT; i++) {
+    const a = (i / BATTERY_SHARD_COUNT) * Math.PI * 2;
+    const ux = Math.cos(a), uy = Math.sin(a);
+    projectiles.push({
+      x: cx + ux * 6,
+      y: cy + uy * 6,
+      dx: ux, dy: uy,
+      speed: BATTERY_SHARD_SPEED,
+      life: BATTERY_SHARD_LIFE,
+      friendly: false,
+      shard: true,
+      source: 'battery',
+      playerGrace: SHARD_PLAYER_GRACE
+    });
+  }
+
+  explosionDamage(b.tx, b.ty, BLAST_RADIUS);
+  detonateBatteriesNear(b.tx, b.ty, BLAST_RADIUS);
+}
+
+function tryEnemyDefenseWall(e) {
+  for (let i = 0; i < projectiles.length; i++) {
+    const p = projectiles[i];
+    if (!p.friendly) continue;
+    const toX = e.x - p.x;
+    const toY = e.y - p.y;
+    if (p.dx !== 0) {
+      if (Math.abs(toY) > 20) continue;
+      if (toX * p.dx <= 0) continue;
+    } else {
+      if (Math.abs(toX) > 20) continue;
+      if (toY * p.dy <= 0) continue;
+    }
+    const d = Math.abs(toX) + Math.abs(toY);
+    if (d > 250) continue;
+
+    let wdir;
+    if (p.dx !== 0) wdir = { x: p.dx > 0 ? -1 : 1, y: 0 };
+    else wdir = { x: 0, y: p.dy > 0 ? -1 : 1 };
+
+    const wtx = e.tx + wdir.x;
+    const wty = e.ty + wdir.y;
+    if (getTile(wtx, wty)) continue;
+
+    setTile(wtx, wty, { t: 'wall' });
+    addParticles(wtx * TILE + TILE / 2, wty * TILE + TILE / 2, 12, 120);
+    addRing(wtx * TILE + TILE / 2, wty * TILE + TILE / 2, 4, 26);
+    sfx('wall');
+    return true;
+  }
+  return false;
+}
+
+function killEnemy(e, byTrap) {
+  if (e.dead) return;
+  e.dead = true;
+
+  addDebrisWeight(e.tx, e.ty, DEBRIS_WEIGHT_ROVER);
+  explosionDamage(e.tx, e.ty, BLAST_RADIUS);
+  detonateBatteriesNear(e.tx, e.ty, BLAST_RADIUS);
+
+  if (byTrap) {
+    state.minerals += ENEMY_TRAP_REWARD;
+    addParticles(e.x, e.y, 40, 260);
+    addRing(e.x, e.y, 4, 50);
+    sfx('bodyHit');
+  } else if (e.speed) {
+    state.minerals += SPEED_KILL_REWARD;
+    addParticles(e.x, e.y, 90, 420);
+    addRing(e.x, e.y, 4, 90);
+    addRing(e.x, e.y, 4, 55);
+    flashAlert('SPEED ROVER DESTROYED');
+    sfx('bodyHit');
+    sfx('shieldHit');
+  } else if (e.armored) {
+    state.minerals += ENEMY_KILL_REWARD;
+    addParticles(e.x, e.y, 80, 400);
+    addRing(e.x, e.y, 4, 100);
+    addRing(e.x, e.y, 4, 70);
+    addRing(e.x, e.y, 4, 40);
+    state.shake = Math.min(state.shake + 12, 20);
+    state.flash = 0.6;
+    flashAlert('ARMORED DESTROYED');
+    sfx('bodyHit');
+    sfx('shieldHit');
+    sfx('waveIntense');
+  } else {
+    state.minerals += ENEMY_KILL_REWARD;
+    addParticles(e.x, e.y, 40, 250);
+    addRing(e.x, e.y, 4, 60);
+    flashAlert('ENEMY DESTROYED');
+    sfx('bodyHit');
+  }
+}
+
+function enemyShoot(e) {
+  const dx = rover.tileX - e.tx;
+  const dy = rover.tileY - e.ty;
+  if (dx === 0 && dy === 0) return;
+
+  let dirX = 0, dirY = 0;
+  if (dx !== 0) dirX = Math.sign(dx);
+  else dirY = Math.sign(dy);
+
+  const sx = e.x + dirX * 18;
+  const sy = e.y + dirY * 18;
+  if (getTile(Math.floor(sx / TILE), Math.floor(sy / TILE))) return;
+
+  projectiles.push({
+    x: sx, y: sy,
+    dx: dirX, dy: dirY,
+    speed: ENEMY_SHOT_SPEED,
+    life: 6,
+    friendly: false,
+    source: 'rover'
+  });
+}
+
+function enemyMoveTowardPlayer(e) {
+  const dx = rover.tileX - e.tx;
+  const dy = rover.tileY - e.ty;
+  if (dx === 0 && dy === 0) return false;
+
+  const moves = [];
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    if (dx !== 0) moves.push({ x: Math.sign(dx), y: 0 });
+    if (dy !== 0) moves.push({ x: 0, y: Math.sign(dy) });
+  } else {
+    if (dy !== 0) moves.push({ x: 0, y: Math.sign(dy) });
+    if (dx !== 0) moves.push({ x: Math.sign(dx), y: 0 });
+  }
+
+  for (const m of moves) {
+    const nx = e.tx + m.x;
+    const ny = e.ty + m.y;
+    if (rover.tileX === nx && rover.tileY === ny) continue;
+    if (enemies.some(o => o !== e && !o.dead && o.tx === nx && o.ty === ny)) continue;
+
+    const t = getTile(nx, ny);
+    let wallToBreak = false;
+    let batteryToBreak = null;
+
+    if (t) {
+      if (t.t === 'mineral') continue;
+      if (e.armored && t.t === 'wall') {
+        wallToBreak = true;
+      } else if (e.armored && t.t === 'battery') {
+        batteryToBreak = t;
+      } else {
+        continue;
+      }
+    }
+
+    e.tx = nx; e.ty = ny;
+    e.x = nx * TILE + TILE / 2;
+    e.y = ny * TILE + TILE / 2;
+    e.facing = m;
+    ensureChunksAround(nx, ny);
+
+    const px = e.x, py = e.y;
+
+    if (wallToBreak) {
+      setTile(nx, ny, null);
+      addDebrisWeight(nx, ny, DEBRIS_WEIGHT_WALL);
+      addParticles(px, py, 30, 280);
+      addRing(px, py, 4, 50);
+      addRing(px, py, 4, 30);
+      sfx('wall');
+      state.shake = Math.min(state.shake + 4, 12);
+      explosionDamage(nx, ny, BLAST_RADIUS);
+      detonateBatteriesNear(nx, ny, BLAST_RADIUS);
+    }
+
+    if (batteryToBreak) {
+      explodeBattery(batteryToBreak);
+      e.health--;
+      e.hitFlash = 0.6;
+      if (e.health <= 0) {
+        killEnemy(e, false);
+        return false;
+      }
+    }
+
+    return true;
+  }
+  return false;
+}
+
+/* ================================================================
+   ROVER VELOZ
+   ================================================================ */
+function damageSpeed(e, amount) {
+  if (e.dead) return;
+  e.health -= amount;
+  e.hitFlash = 0.6;
+  addParticles(e.x, e.y, 14, 150);
+  addRing(e.x, e.y, 3, 28);
+  state.shake = Math.min(state.shake + 2, 6);
+  sfx('shieldHit');
+  if (e.health <= 0) killEnemy(e, false);
+}
+
+function explosionDamage(tx, ty, radius) {
+  for (const e of enemies) {
+    if (e.dead || !e.speed) continue;
+    if (Math.hypot(e.tx - tx, e.ty - ty) <= radius) damageSpeed(e, 1);
+  }
+}
+
+function speedPassable(x, y, enemyTiles) {
+  const t = getTile(x, y);
+  if (t && t.t === 'mineral') return false;
+  if (enemyTiles.has(x + ',' + y)) return false;
+  return true;
+}
+
+/* BFS completo; si no llega (lejos), greedyStep toma el relevo */
+function speedPathStep(e, enemyTiles) {
+  const startKey = e.tx + ',' + e.ty;
+  const goalKey = rover.tileX + ',' + rover.tileY;
+  const parent = new Map([[startKey, undefined]]);
+  const q = [[e.tx, e.ty]];
+  const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+  let head = 0, found = false;
+
+  while (head < q.length && head < SPEED_BFS_MAX) {
+    const [x, y] = q[head++];
+    const key = x + ',' + y;
+    if (key === goalKey) { found = true; break; }
+    for (const [dx, dy] of dirs) {
+      const nx = x + dx, ny = y + dy;
+      const nk = nx + ',' + ny;
+      if (parent.has(nk)) continue;
+      const t = getTile(nx, ny);
+      if (t && t.t === 'mineral') continue;
+      if (nk !== goalKey && enemyTiles.has(nk)) continue;
+      parent.set(nk, key);
+      q.push([nx, ny]);
+    }
+  }
+  if (!found) return null;
+
+  let k = goalKey;
+  let p = parent.get(k);
+  while (p !== startKey) {
+    if (p === undefined) return null;
+    k = p;
+    p = parent.get(k);
+  }
+  const [sx, sy] = k.split(',').map(Number);
+  return { x: sx, y: sy };
+}
+
+/* Paso voraz hacia el jugador: respaldo cuando el BFS no alcanza */
+function greedyStep(e, enemyTiles) {
+  const dx = rover.tileX - e.tx;
+  const dy = rover.tileY - e.ty;
+  const opts = [];
+  if (dx !== 0) opts.push({ x: Math.sign(dx), y: 0 });
+  if (dy !== 0) opts.push({ x: 0, y: Math.sign(dy) });
+  const side = Math.random() < 0.5 ? 1 : -1;
+  opts.push(Math.abs(dx) >= Math.abs(dy) ? { x: 0, y: side } : { x: side, y: 0 });
+
+  for (const m of opts) {
+    const nx = e.tx + m.x;
+    const ny = e.ty + m.y;
+    if (rover.tileX === nx && rover.tileY === ny) continue;
+    const t = getTile(nx, ny);
+    if (t && t.t === 'mineral') continue;
+    if (enemyTiles.has(nx + ',' + ny)) continue;
+    return { x: nx, y: ny };
+  }
+  return null;
+}
+
+function moveSpeedTo(e, nx, ny, enemyTiles) {
+  enemyTiles.delete(e.tx + ',' + e.ty);
+  e.facing = { x: Math.sign(nx - e.tx), y: Math.sign(ny - e.ty) };
+  e.tx = nx; e.ty = ny;
+  e.x = nx * TILE + TILE / 2;
+  e.y = ny * TILE + TILE / 2;
+  enemyTiles.add(nx + ',' + ny);
+  ensureChunksAround(nx, ny);
+}
+
+function pushRover(e) {
+  let vx = 0, vy = 0;
+  const dx = rover.tileX - e.tx;
+  const dy = rover.tileY - e.ty;
+  if (Math.abs(dx) >= Math.abs(dy)) vx = dx === 0 ? 1 : Math.sign(dx);
+  else vy = Math.sign(dy);
+
+  for (let i = 0; i < SPEED_PUSH_TILES; i++) {
+    const nx = rover.tileX + vx;
+    const ny = rover.tileY + vy;
+    const t = getTile(nx, ny);
+    if (t && t.t === 'mineral') break;
+    if (enemies.some(o => !o.dead && o.tx === nx && o.ty === ny)) break;
+    rover.tileX = nx;
+    rover.tileY = ny;
+    rover.x = nx * TILE + TILE / 2;
+    rover.y = ny * TILE + TILE / 2;
+  }
+  ensureChunksAround(rover.tileX, rover.tileY);
+}
+
+function updateSpeedRover(e, dt, enemyTiles) {
+  e.hitFlash = Math.max(0, e.hitFlash - dt * 4);
+  e.moveCD -= dt * e.speedMult;
+  e.attackCD -= dt;
+  e.bounceT -= dt;
+
+  // Contacto: empuja (si no eres invulnerable) y daña; no entra en tu casilla
+  const dist = Math.abs(rover.tileX - e.tx) + Math.abs(rover.tileY - e.ty);
+  if (dist <= 1) {
+    if (e.attackCD <= 0) {
+      e.attackCD = SPEED_CONTACT_CD;
+      if (rover.invulT <= 0) pushRover(e);
+      hitRover(rover.x, rover.y);
+    }
+    return;
+  }
+
+  if (e.moveCD > 0) return;
+  e.moveCD += isNightAt(e.x) ? SPEED_MOVE_CD_NIGHT : SPEED_MOVE_CD_DAY;
+
+  // Rebote tras chocar con batería
+  if (e.bounceT > 0) {
+    const bx = e.tx + e.bounceDir.x;
+    const by = e.ty + e.bounceDir.y;
+    const bt = getTile(bx, by);
+    if (bt && bt.t === 'battery') {
+      e.bounceDir = { x: -e.bounceDir.x, y: -e.bounceDir.y };
+    } else if (speedPassable(bx, by, enemyTiles)) {
+      moveSpeedTo(e, bx, by, enemyTiles);
+    } else {
+      e.bounceDir = { x: -e.bounceDir.x, y: -e.bounceDir.y };
+    }
+    return;
+  }
+
+  const step = speedPathStep(e, enemyTiles) || greedyStep(e, enemyTiles);
+  if (!step) return;
+
+  const t = getTile(step.x, step.y);
+  if (t && t.t === 'battery') {
+    // Rebota en perpendicular: no la esquiva ni le hace nada
+    const sdx = step.x - e.tx;
+    e.bounceDir = sdx !== 0
+      ? { x: 0, y: Math.random() < 0.5 ? 1 : -1 }
+      : { x: Math.random() < 0.5 ? 1 : -1, y: 0 };
+    e.bounceT = SPEED_BOUNCE_TIME;
+    addRing(e.x, e.y, 3, 20);
+    sfx('wall');
+    return;
+  }
+
+  moveSpeedTo(e, step.x, step.y, enemyTiles);
+}
+
+/* ================================================================
+   EMPUJE EN INVULNERABILIDAD
+   ================================================================ */
+function pushAwayUnits(radius, tiles) {
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const dx = e.tx - rover.tileX;
+    const dy = e.ty - rover.tileY;
+    const d = Math.hypot(dx, dy);
+    if (d === 0 || d > radius) continue;
+
+    const sx = Math.abs(dx) >= Math.abs(dy) ? Math.sign(dx) : 0;
+    const sy = sx === 0 ? Math.sign(dy) : 0;
+
+    for (let i = 0; i < tiles; i++) {
+      const nx = e.tx + sx;
+      const ny = e.ty + sy;
+      if (getTile(nx, ny)) break;
+      if (rover.tileX === nx && rover.tileY === ny) break;
+      if (enemies.some(o => o !== e && !o.dead && o.tx === nx && o.ty === ny)) break;
+      e.tx = nx; e.ty = ny;
+      e.x = nx * TILE + TILE / 2;
+      e.y = ny * TILE + TILE / 2;
+      ensureChunksAround(nx, ny);
+    }
+    e.trapTimer = 0;
+    e.hitFlash = 0.6;
+    addRing(e.x, e.y, 4, 60);
+  }
+}
+
+/* ================================================================
+   ENEMY UPDATE
+   ================================================================ */
+function updateEnemies(dt) {
+  const enemyTiles = new Set();
+  for (const e of enemies) {
+    if (e.dead) continue;
+    enemyTiles.add(e.tx + ',' + e.ty);
+  }
+
+  // PHASE 1: trap detection
+  const trappedNow = new Set();
+  for (const e of enemies) {
+    if (e.dead) continue;
+    if (isEnemyTrapped(e, enemyTiles)) trappedNow.add(e);
+    else e.trapTimer = 0;
+  }
+
+  // PHASE 2: advance timers
+  let killTrigger = false;
+  for (const e of enemies) {
+    if (e.dead) continue;
+    if (trappedNow.has(e)) {
+      e.trapTimer += dt;
+      if (e.trapTimer >= ENEMY_TRAP_DELAY) killTrigger = true;
+    }
+  }
+
+  // PHASE 3: kill ALL trapped + explode enclosing walls
+  if (killTrigger) {
+    const toKill = enemies.filter(e => !e.dead && trappedNow.has(e));
+    const count = toKill.length;
+
+    const wallsToExplode = new Set();
+    const sharedVisited = new Set();
+    for (const e of toKill) {
+      if (sharedVisited.has(e.tx + ',' + e.ty)) continue;
+      const walls = findEnclosingWalls(e.tx, e.ty, enemyTiles, sharedVisited);
+      for (const w of walls) wallsToExplode.add(w);
+    }
+
+    let total = 0;
+    let avgX = 0, avgY = 0;
+    for (const e of toKill) {
+      killEnemy(e, true);
+      total += ENEMY_TRAP_REWARD;
+      avgX += e.x;
+      avgY += e.y;
+    }
+    avgX /= count;
+    avgY /= count;
+
+    let wallsExploded = 0;
+    for (const wallKey of wallsToExplode) {
+      if (wallsExploded >= WALL_EXPLOSION_CAP) break;
+      const parts = wallKey.split(',');
+      const tx = parseInt(parts[0], 10);
+      const ty = parseInt(parts[1], 10);
+      explodeWall(tx, ty);
+      wallsExploded++;
+    }
+
+    if (count === 1) {
+      addRing(avgX, avgY, 4, 55);
+      sfx('mineDone');
+      state.shake = Math.min(state.shake + 5, 12);
+    } else if (count === 2) {
+      addParticles(avgX, avgY, 40, 350);
+      addRing(avgX, avgY, 4, 90);
+      addRing(avgX, avgY, 4, 60);
+      addRing(avgX, avgY, 4, 35);
+      sfx('mineDone');
+      sfx('shieldHit');
+      state.shake = Math.min(state.shake + 10, 16);
+    } else {
+      addParticles(avgX, avgY, 100, 450);
+      addRing(avgX, avgY, 4, 140);
+      addRing(avgX, avgY, 4, 100);
+      addRing(avgX, avgY, 4, 65);
+      addRing(avgX, avgY, 4, 35);
+      sfx('mineDone');
+      sfx('shieldHit');
+      sfx('bodyHit');
+      sfx('waveIntense');
+      state.shake = Math.min(state.shake + 20, 25);
+      state.flash = 0.9;
+    }
+
+    flashAlert(count === 1
+      ? 'ENEMY TRAPPED  +' + ENEMY_TRAP_REWARD
+      : count + ' ENEMIES TRAPPED  +' + total);
+  }
+
+  // PHASE 4: remove dead
+  for (let i = enemies.length - 1; i >= 0; i--) {
+    if (enemies[i].dead) enemies.splice(i, 1);
+  }
+
+  // PHASE 4b: velocidad según distancia (sube lejos, baja cerca)
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const far = Math.hypot(e.tx - rover.tileX, e.ty - rover.tileY) > FAR_DISTANCE;
+    e.boost = clamp(e.boost + (far ? FAR_BOOST_RATE : -FAR_BOOST_RATE) * dt, 0, 1);
+    e.speedMult = 1 + e.boost * FAR_BOOST_MAX;
+  }
+
+  // PHASE 5: live enemy AI
+  for (const e of enemies) {
+    if (e.dead) continue;
+
+    if (e.speed) {
+      updateSpeedRover(e, dt, enemyTiles);
+      continue;
+    }
+
+    e.hitFlash = Math.max(0, e.hitFlash - dt * 4);
+    e.moveCD -= dt * e.speedMult;
+    e.shootCD -= dt;
+    e.wallCD -= dt;
+    e.attackCD -= dt;
+
+    if (!e.armored && e.wallCD <= 0) {
+      const built = tryEnemyDefenseWall(e);
+      e.wallCD = built ? ENEMY_WALL_CD : 0.3;
+    }
+
+    const dx = rover.tileX - e.tx;
+    const dy = rover.tileY - e.ty;
+    const dist = Math.abs(dx) + Math.abs(dy);
+
+    if (e.armored) {
+      if (dist === 1 && e.attackCD <= 0) {
+        hitRover(rover.x, rover.y);
+        e.attackCD = ARMORED_CONTACT_CD;
+      }
+      if (e.moveCD <= 0) {
+        if (enemyMoveTowardPlayer(e)) e.moveCD = ENEMY_MOVE_CD;
+      }
+    } else {
+      if (dx === 0 || dy === 0) {
+        if (dx !== 0) e.facing = { x: Math.sign(dx), y: 0 };
+        else if (dy !== 0) e.facing = { x: 0, y: Math.sign(dy) };
+        if (dist <= 14 && e.shootCD <= 0) {
+          enemyShoot(e);
+          e.shootCD = ENEMY_SHOOT_CD + Math.random() * 0.6;
+        }
+      } else {
+        if (e.moveCD <= 0) {
+          if (enemyMoveTowardPlayer(e)) e.moveCD = ENEMY_MOVE_CD;
+        }
+      }
+    }
+  }
+}
+
+function damageEnemy(e, px, py) {
+  if (e.dead) return;
+  e.health--;
+  e.hitFlash = 0.6;
+  addParticles(px, py, 14, 150);
+  addRing(px, py, 3, 28);
+  state.shake = Math.min(state.shake + 2, 6);
+  sfx('shieldHit');
+  if (e.health <= 0) killEnemy(e, false);
+}
+
+/* ================================================================
+   PROJECTILES (no basura)
+   ================================================================ */
+function updateProjectiles(dt) {
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const p = projectiles[i];
+    p.life -= dt;
+    if (p.life <= 0) { projectiles.splice(i, 1); continue; }
+
+    if (p.playerGrace !== undefined && p.playerGrace > 0) {
+      p.playerGrace -= dt;
+    }
+
+    const nx = p.x + p.dx * p.speed * dt;
+    const ny = p.y + p.dy * p.speed * dt;
+
+    if (p.friendly) {
+      // Los disparos del jugador no dañan a los rovers veloces
+      let hit = false;
+      for (const e of enemies) {
+        if (e.dead || e.speed) continue;
+        if (Math.abs(nx - e.x) < 15 && Math.abs(ny - e.y) < 15) {
+          damageEnemy(e, nx, ny);
+          projectiles.splice(i, 1);
+          hit = true;
+          break;
+        }
+      }
+      if (hit) continue;
+    } else if (p.shard) {
+      let hit = false;
+      for (const e of enemies) {
+        if (e.dead) continue;
+        if (Math.abs(nx - e.x) < 15 && Math.abs(ny - e.y) < 15) {
+          damageEnemy(e, nx, ny);
+          projectiles.splice(i, 1);
+          hit = true;
+          break;
+        }
+      }
+      if (hit) continue;
+      if ((p.playerGrace || 0) <= 0) {
+        if (Math.abs(nx - rover.x) < 15 && Math.abs(ny - rover.y) < 15) {
+          hitRover(nx, ny);
+          projectiles.splice(i, 1);
+          continue;
+        }
+      }
+    } else {
+      if (Math.abs(nx - rover.x) < 15 && Math.abs(ny - rover.y) < 15) {
+        hitRover(nx, ny);
+        projectiles.splice(i, 1);
+        continue;
+      }
+    }
+
+    const t = getTile(Math.floor(nx / TILE), Math.floor(ny / TILE));
+
+    if (t && t.t === 'battery' && BATTERY_TRIGGER_SOURCES.has(p.source)) {
+      explodeBattery(t);
+      projectiles.splice(i, 1);
+      continue;
+    }
+
+    if (t && t.t === 'wall') {
+      addParticles(nx, ny, 8, 90);
+      addRing(nx, ny, 2, 14);
+      sfx('impactWall');
+      projectiles.splice(i, 1);
+      continue;
+    }
+
+    p.x = nx; p.y = ny;
+  }
+}
+
+/* ================================================================
+   DAÑO AL ROVER + ROTURA DE ESCUDO
+   ================================================================ */
+function triggerBreach(px, py) {
+  rover.invulT = BREACH_INVULN;
+  state.breachT = BREACH_INVULN;
+  state.flash = 1;
+  state.shake = 28;
+  for (let r = 0; r < 6; r++) addRing(px, py, 6 + r * 4, 120 + r * 60);
+  addParticles(px, py, 220, 520);
+  pushAwayUnits(BREACH_PUSH_RADIUS, BREACH_PUSH_TILES);
+  sfx('bodyHit');
+  sfx('waveIntense');
+  sfx('shieldHit');
+  flashWaveAlert('SHIELD BREACH', true);
+}
+
+function hitRover(px, py) {
+  if (rover.invulT > 0) return;
+
+  if (rover.shield > 0) {
+    rover.shield--;
+    if (rover.shield === 0) {
+      triggerBreach(px, py);
+    } else {
+      addParticles(px, py, 16, 170);
+      addRing(px, py, 3, 32);
+      state.shake = Math.min(state.shake + 3, 9);
+      sfx('shieldHit');
+    }
+  } else {
+    rover.health--;
+    state.flash = 1;
+    state.shake = 14;
+    addParticles(px, py, 28, 230);
+    addRing(px, py, 3, 48);
+    sfx('bodyHit');
+    if (rover.health <= 0) { rover.health = 0; gameOver(); }
+  }
+  updateHUD();
+}
+
+function gameOver() {
+  state.over = true;
+  document.getElementById('overOverlay').classList.remove('hidden');
+}
+
+/* ================================================================
+   WAVES
+   ================================================================ */
+function updateWaves(dt) {
+  if (wave.active) {
+    wave.timeLeft -= dt;
+    if (wave.timeLeft <= 0) {
+      wave.active = false;
+      wave.nextWaveT = 10 + Math.random() * 4;
+    }
+  } else {
+    wave.nextWaveT -= dt;
+    if (wave.nextWaveT <= 0) startWave();
+  }
+}
+
+function startWave() {
+  wave.number++;
+  const n = wave.number;
+
+  const aliveRegular = enemies.filter(e => !e.dead && !e.armored && !e.speed).length;
+  const toSpawnRegular = Math.max(0, n - aliveRegular);
+  for (let i = 0; i < toSpawnRegular; i++) spawnEnemy('regular');
+
+  const baseArmored = n >= 10 ? (n - 9) : 0;
+  const extraArmored = Math.floor(n / ARMORED_EXTRA_EVERY);
+  const targetArmored = baseArmored + extraArmored;
+  const aliveArmored = enemies.filter(e => !e.dead && e.armored).length;
+  const toSpawnArmored = Math.max(0, targetArmored - aliveArmored);
+  for (let i = 0; i < toSpawnArmored; i++) spawnEnemy('armored');
+
+  const targetSpeed = n >= SPEED_FIRST_WAVE ? Math.floor(n / SPEED_EVERY_WAVES) : 0;
+  const aliveSpeed = enemies.filter(e => !e.dead && e.speed).length;
+  const toSpawnSpeed = Math.max(0, targetSpeed - aliveSpeed);
+  for (let i = 0; i < toSpawnSpeed; i++) spawnEnemy('speed');
+
+  const isIntense = (n % 2 === 0);
+  wave.type = isIntense ? 'intense' : 'light';
+  wave.timeLeft = WAVE_DURATION;
+  wave.active = true;
+
+  let label = (isIntense ? 'INTENSE WAVE ' : 'WAVE ') + n;
+  if (targetArmored > 0) label += '  [ARMORED ×' + targetArmored + ']';
+  if (targetSpeed > 0) label += '  [SPEED ×' + targetSpeed + ']';
+  flashWaveAlert(label, isIntense);
+  sfx(isIntense ? 'waveIntense' : 'waveLight');
+}
+
+/* ================================================================
+   PARTICLES / RINGS
+   ================================================================ */
+function addParticles(x, y, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const axisX = Math.random() < 0.5;
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const sp = rnd(speed * 0.4, speed);
+    const life = rnd(0.25, 0.7);
+    particles.push({
+      x, y, vx: axisX ? dir * sp : 0, vy: axisX ? 0 : dir * sp,
+      life, maxLife: life, size: rndi(1, 3)
+    });
+  }
+}
+function addRing(x, y, r0, r1) { rings.push({ x, y, r0, r1, life: 0, max: 0.42 }); }
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= 0.96; p.vy *= 0.96;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i]; r.life += dt;
+    if (r.life >= r.max) rings.splice(i, 1);
+  }
+}
+
+/* ================================================================
+   ALERTS
+   ================================================================ */
+function flashAlert(msg) {
+  const el = document.getElementById('alert');
+  el.textContent = msg;
+  el.classList.add('show');
+  alertTimer = 1.6;
+}
+function flashWaveAlert(text, intense) {
+  const el = document.getElementById('waveAlert');
+  el.textContent = text;
+  el.className = 'show' + (intense ? ' intense' : '');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.className = ''; }, 2400);
+}
+
+/* ================================================================
+   UPDATE
+   ================================================================ */
+function update(dt) {
+  if (state.over) return;
+  state.time += dt;
+
+  rover.invulT = Math.max(0, rover.invulT - dt);
+  state.breachT = Math.max(0, state.breachT - dt);
+
+  updateMovement(dt);
+
+  if (keys.o) {
+    const curTile = rover.tileX + ',' + rover.tileY;
+    if (curTile !== lastWallTile) {
+      lastWallTile = curTile;
+      tryBuild('wall', true);
+    }
+  }
+  if (keys.i) {
+    const curTile = rover.tileX + ',' + rover.tileY;
+    if (curTile !== lastBatteryTile) {
+      lastBatteryTile = curTile;
+      tryBuild('battery', true);
+    }
+  }
+
+  const k = 1 - Math.exp(-10 * dt);
+  cam.x += (rover.x - cam.x) * k;
+  cam.y += (rover.y - cam.y) * k;
+
+  const inNight = roverIsNight();
+
+  if (inNight !== lastInNight) {
+    lastInNight = inNight;
+    flashAlert(inNight ? 'NIGHT ZONE' : 'DAY ZONE — SAFE');
+  }
+
+  debrisRefreshT -= dt;
+  if (debrisRefreshT <= 0) {
+    refreshDebris();
+    debrisRefreshT = DEBRIS_REFRESH;
+  }
+  spawnDebrisTick(dt);
+
+  updateShield(dt, inNight);
+  updateWaves(dt);
+  updateDebris(dt);
+  updateProjectiles(dt);
+  updateEnemies(dt);
+  updateParticles(dt);
+
+  state.flash = Math.max(0, state.flash - dt * 3.2);
+  state.shake = Math.max(0, state.shake - dt * 32);
+
+  const targetIntensity = wave.active ? (wave.type === 'intense' ? 1 : 0.55) : 0.1;
+  intensity += (targetIntensity - intensity) * (1 - Math.exp(-2.2 * dt));
+
+  if (alertTimer > 0) {
+    alertTimer -= dt;
+    if (alertTimer <= 0) document.getElementById('alert').classList.remove('show');
+  }
+
+  updateHUD();
+}
+
+/* ================================================================
+   HUD
+   ================================================================ */
+const shieldPips = [], healthPips = [];
+(function initPips() {
+  const sh = document.getElementById('hShield');
+  for (let i = 0; i < MAX_SHIELD; i++) {
+    const d = document.createElement('span'); d.className = 'pip';
+    sh.appendChild(d); shieldPips.push(d);
+  }
+  const he = document.getElementById('hHealth');
+  for (let i = 0; i < MAX_HEALTH; i++) {
+    const d = document.createElement('span'); d.className = 'pip';
+    he.appendChild(d); healthPips.push(d);
+  }
+})();
+
+function updateHUD() {
+  if (!rover) return;
+
+  if (state.minerals !== lastMinerals) {
+    lastMinerals = state.minerals;
+    document.getElementById('hMinerals').textContent = state.minerals;
+  }
+  if (rover.shield !== lastShield) {
+    lastShield = rover.shield;
+    for (let i = 0; i < MAX_SHIELD; i++)
+      shieldPips[i].className = 'pip' + (i < rover.shield ? ' on' : '');
+  }
+  if (rover.health !== lastHealth) {
+    lastHealth = rover.health;
+    for (let i = 0; i < MAX_HEALTH; i++)
+      healthPips[i].className = 'pip' + (i < rover.health ? ' on' : '');
+  }
+  const zone = roverIsNight() ? 'NIGHT' : 'DAY';
+  if (zone !== lastZone) {
+    lastZone = zone;
+    const z = document.getElementById('zone');
+    z.textContent = zone;
+    z.className = 'val' + (zone === 'NIGHT' ? ' night' : '');
+  }
+  let bc = batteryList.length, be = 0;
+  for (let i = 0; i < batteryList.length; i++) be += batteryList[i].energy;
+  if (bc !== lastBatCount) {
+    lastBatCount = bc;
+    document.getElementById('hBat').textContent = bc;
+  }
+  if (be !== lastBatEnergy) {
+    lastBatEnergy = be;
+    document.getElementById('hEnergy').textContent = be;
+  }
+  const pct = debrisPercent();
+  if (pct !== lastDebris) {
+    lastDebris = pct;
+    document.getElementById('hDebris').textContent = pct + '%';
+  }
+}
+
+/* ================================================================
+   AUDIO
+   ================================================================ */
+const AU = {
+  ctx: null, master: null, music: null, sfxG: null, noise: null,
+  ready: false, muted: false, volume: 0.5
+};
+
+function initAudio() {
+  if (AU.ready) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  AU.ctx = new AC();
+  AU.master = AU.ctx.createGain();
+  AU.master.gain.value = AU.muted ? 0 : AU.volume;
+  AU.master.connect(AU.ctx.destination);
+
+  AU.music = AU.ctx.createGain(); AU.music.gain.value = 0.28;
+  AU.music.connect(AU.master);
+  AU.sfxG = AU.ctx.createGain(); AU.sfxG.gain.value = 0.7;
+  AU.sfxG.connect(AU.master);
+
+  const len = Math.floor(AU.ctx.sampleRate * 0.5);
+  AU.noise = AU.ctx.createBuffer(1, len, AU.ctx.sampleRate);
+  const d = AU.noise.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+
+  AU.ready = true;
+  nextNoteTime = AU.ctx.currentTime + 0.1;
+  if (musicTimer) clearInterval(musicTimer);
+  musicTimer = setInterval(scheduler, 25);
+}
+
+const NOTE_C4 = 261.63;
+const NOTE_C3 = 130.81;
+
+const CHORDS = [
+  { root: 9, int: [0, 3, 7] },
+  { root: 9, int: [0, 3, 7] },
+  { root: 5, int: [0, 4, 7] },
+  { root: 5, int: [0, 4, 7] },
+  { root: 0, int: [0, 4, 7] },
+  { root: 0, int: [0, 4, 7] },
+  { root: 7, int: [0, 4, 7] },
+  { root: 7, int: [0, 4, 7] },
+  { root: 4, int: [0, 3, 7] },
+  { root: 4, int: [0, 3, 7] },
+  { root: 9, int: [0, 3, 7] },
+  { root: 9, int: [0, 3, 7] },
+  { root: 5, int: [0, 4, 7] },
+  { root: 5, int: [0, 4, 7] },
+  { root: 2, int: [0, 3, 7] },
+  { root: 2, int: [0, 3, 7] },
+  { root: 2, int: [0, 3, 7] },
+  { root: 2, int: [0, 3, 7] },
+  { root: 7, int: [0, 4, 7] },
+  { root: 7, int: [0, 4, 7] },
+  { root: 0, int: [0, 4, 7] },
+  { root: 0, int: [0, 4, 7] },
+  { root: 9, int: [0, 3, 7] },
+  { root: 9, int: [0, 3, 7] },
+  { root: 5, int: [0, 4, 7] },
+  { root: 5, int: [0, 4, 7] },
+  { root: 4, int: [0, 3, 7] },
+  { root: 4, int: [0, 3, 7] },
+  { root: 2, int: [0, 3, 7] },
+  { root: 2, int: [0, 3, 7] },
+  { root: 7, int: [0, 4, 7] },
+  { root: 7, int: [0, 4, 7] },
+];
+
+const MELODY = [
+  0, -1, 2, -1,   -1, 1, -1, 3,   2, -1, -1, 1,   -1, 0, 2, -1,
+  1, -1, -1, 3,   2, -1, 1, -1,   -1, 0, -1, 2,  -1, 1, -1, -1,
+  0, -1, -1, 2,   -1, 1, 3, -1,   2, -1, 0, -1,   -1, 1, -1, 2,
+  3, -1, -1, 1,   -1, 0, 2, -1,   1, -1, 3, -1,   -1, 2, -1, -1,
+  0, 1, -1, 2,    -1, -1, 3, -1,  2, -1, 1, 0,    -1, -1, 2, -1,
+  3, -1, 2, 1,    -1, 0, -1, -1,  1, 2, -1, 3,    -1, -1, 0, -1,
+  2, -1, 1, -1,   0, -1, 2, -1,   -1, 3, -1, 1,   0, -1, -1, 2,
+  1, -1, 3, -1,   -1, 2, 0, -1,   1, -1, -1, 3,   -1, -1, -1, -1,
+];
+
+function noteFreq(semi, base) {
+  return base * Math.pow(2, semi / 12);
+}
+
+function scheduler() {
+  if (!AU.ready || AU.ctx.state !== 'running') return;
+  const now = AU.ctx.currentTime;
+  if (nextNoteTime < now) nextNoteTime = now + 0.02;
+  let guard = 0;
+  while (nextNoteTime < now + 0.3 && guard++ < 32) {
+    playStep(musicStep, nextNoteTime);
+    musicStep++;
+    const bpm = 76 + intensity * 42;
+    const stepDur = 60 / bpm;
+    nextNoteTime += stepDur;
+  }
+}
+
+function playStep(step, t) {
+  const barIdx = Math.floor(step / 4) % 32;
+  const chord = CHORDS[barIdx];
+  const melIdx = step % 128;
+  const mel = MELODY[melIdx];
+  const inten = intensity;
+
+  if (step % 4 === 0) {
+    const bassFreq = noteFreq(chord.root, NOTE_C3);
+    playTriangle(bassFreq, t, 2.8, 0.14);
+  }
+  if (step % 8 === 0) {
+    playPad(chord, t);
+  }
+  if (mel >= 0) {
+    let semi;
+    if (mel >= 3) semi = chord.root + 12;
+    else semi = chord.root + chord.int[mel];
+    const freq = noteFreq(semi, NOTE_C4);
+    const gain = 0.05 + inten * 0.04;
+    playSquare(freq, t, 0.7, gain);
+  }
+
+  const beat = step % 4;
+  if (inten < 0.15) {
+    if (beat === 0 && barIdx % 2 === 0) playHat(t, 0.008);
+  } else if (inten < 0.55) {
+    if (beat === 0) playKick(t, 0.08);
+    if (beat === 2 && barIdx % 4 !== 3) playHat(t, 0.015);
+    if (barIdx % 8 === 7 && beat === 3) playHat(t, 0.02);
+  } else {
+    if (beat === 0 || beat === 2) playKick(t, 0.14);
+    if (beat === 1 || beat === 3) playHat(t, 0.025);
+    if (beat === 2) playSnare(t, 0.08);
+    if (barIdx % 4 === 3 && beat === 3) playKick(t, 0.10);
+  }
+}
+
+function playPad(chord, t) {
+  for (let i = 0; i < chord.int.length; i++) {
+    const semi = chord.root + chord.int[i];
+    const freq = noteFreq(semi, NOTE_C3);
+    const o = AU.ctx.createOscillator();
+    const g = AU.ctx.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.022, t + 1.2);
+    g.gain.linearRampToValueAtTime(0.0001, t + 6.0);
+    o.connect(g);
+    g.connect(AU.music);
+    o.start(t);
+    o.stop(t + 6.3);
+  }
+}
+
+function playSquare(freq, time, dur, gain) {
+  const o = AU.ctx.createOscillator();
+  const g = AU.ctx.createGain();
+  o.type = 'square';
+  o.frequency.setValueAtTime(freq, time);
+  g.gain.setValueAtTime(0.0001, time);
+  g.gain.linearRampToValueAtTime(gain, time + 0.01);
+  g.gain.setValueAtTime(gain, time + dur * 0.6);
+  g.gain.linearRampToValueAtTime(0.0001, time + dur);
+  o.connect(g); g.connect(AU.music);
+  o.start(time); o.stop(time + dur + 0.02);
+}
+
+function playTriangle(freq, time, dur, gain) {
+  const o = AU.ctx.createOscillator();
+  const g = AU.ctx.createGain();
+  o.type = 'triangle';
+  o.frequency.setValueAtTime(freq, time);
+  g.gain.setValueAtTime(0.0001, time);
+  g.gain.linearRampToValueAtTime(gain, time + 0.05);
+  g.gain.setValueAtTime(gain, time + dur * 0.5);
+  g.gain.linearRampToValueAtTime(0.0001, time + dur);
+  o.connect(g); g.connect(AU.music);
+  o.start(time); o.stop(time + dur + 0.05);
+}
+
+function playKick(time, gain) {
+  const o = AU.ctx.createOscillator(); const g = AU.ctx.createGain();
+  o.type = 'sine';
+  o.frequency.setValueAtTime(140, time);
+  o.frequency.exponentialRampToValueAtTime(42, time + 0.11);
+  g.gain.setValueAtTime(gain, time);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + 0.16);
+  o.connect(g); g.connect(AU.music);
+  o.start(time); o.stop(time + 0.19);
+}
+
+function playHat(time, gain) {
+  const src = AU.ctx.createBufferSource(); src.buffer = AU.noise;
+  const f = AU.ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 6500;
+  const g = AU.ctx.createGain();
+  g.gain.setValueAtTime(gain, time);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + 0.045);
+  src.connect(f); f.connect(g); g.connect(AU.music);
+  src.start(time); src.stop(time + 0.07);
+}
+
+function playSnare(time, gain) {
+  const src = AU.ctx.createBufferSource(); src.buffer = AU.noise;
+  const f = AU.ctx.createBiquadFilter();
+  f.type = 'bandpass'; f.frequency.value = 1500; f.Q.value = 0.7;
+  const g = AU.ctx.createGain();
+  g.gain.setValueAtTime(gain, time);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + 0.15);
+  src.connect(f); f.connect(g); g.connect(AU.music);
+  src.start(time); src.stop(time + 0.18);
+}
+
+function noiseBurst(time, dur, gain, freq) {
+  const src = AU.ctx.createBufferSource(); src.buffer = AU.noise;
+  const f = AU.ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 1.2;
+  const g = AU.ctx.createGain();
+  g.gain.setValueAtTime(gain, time);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+  src.connect(f); f.connect(g); g.connect(AU.sfxG);
+  src.start(time); src.stop(time + dur + 0.02);
+}
+
+function sfx(name) {
+  if (!AU.ready || AU.muted) return;
+  const t = AU.ctx.currentTime;
+  switch (name) {
+    case 'mineStart': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(190, t);
+      o.frequency.exponentialRampToValueAtTime(95, t + 0.07);
+      g.gain.setValueAtTime(0.07, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.12);
+      break;
+    }
+    case 'mineDone': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(660, t);
+      o.frequency.exponentialRampToValueAtTime(990, t + 0.09);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.13, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.3);
+      break;
+    }
+    case 'wall': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(150, t);
+      o.frequency.exponentialRampToValueAtTime(62, t + 0.09);
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.15);
+      noiseBurst(t, 0.03, 0.05, 3000);
+      break;
+    }
+    case 'battery': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(300, t);
+      o.frequency.exponentialRampToValueAtTime(900, t + 0.15);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.32);
+      break;
+    }
+    case 'shieldHit': {
+      noiseBurst(t, 0.12, 0.11, 1300);
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(720, t);
+      o.frequency.exponentialRampToValueAtTime(180, t + 0.15);
+      g.gain.setValueAtTime(0.09, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.2);
+      break;
+    }
+    case 'impactWall': noiseBurst(t, 0.06, 0.06, 800); break;
+    case 'bodyHit': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(115, t);
+      o.frequency.exponentialRampToValueAtTime(38, t + 0.3);
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.4);
+      noiseBurst(t, 0.2, 0.09, 480);
+      break;
+    }
+    case 'regen': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(1250, t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.035, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.15);
+      break;
+    }
+    case 'waveLight': {
+      for (let i = 0; i < 2; i++) {
+        const t2 = t + i * 0.16;
+        const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+        o.type = 'square'; o.frequency.setValueAtTime(440, t2);
+        g.gain.setValueAtTime(0.06, t2);
+        g.gain.exponentialRampToValueAtTime(0.001, t2 + 0.1);
+        o.connect(g); g.connect(AU.sfxG); o.start(t2); o.stop(t2 + 0.12);
+      }
+      break;
+    }
+    case 'waveIntense': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(880, t);
+      o.frequency.exponentialRampToValueAtTime(220, t + 0.5);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.6);
+      noiseBurst(t + 0.05, 0.4, 0.08, 250);
+      break;
+    }
+    case 'playerShoot': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(900, t);
+      o.frequency.exponentialRampToValueAtTime(440, t + 0.08);
+      g.gain.setValueAtTime(0.09, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.15);
+      break;
+    }
+  }
+}
+
+/* ================================================================
+   RENDERING
+   ================================================================ */
+function drawBackground(camX) {
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, vw, vh);
+
+  const viewLeft = camX - vw / 2;
+  const viewRight = camX + vw / 2;
+  const k0 = bandAt(viewLeft) - 1;
+  const k1 = bandAt(viewRight) + 1;
+
+  for (let k = k0; k <= k1; k++) {
+    if ((k & 1) === 1) continue;
+    const wL = BAND_OFFSET + k * BAND_WIDTH - state.time * BAND_SPEED;
+    const wR = wL + BAND_WIDTH;
+    const clipL = Math.max(viewLeft, wL);
+    const clipR = Math.min(viewRight, wR);
+    if (clipR <= clipL) continue;
+    const sL = clipL - viewLeft;
+    const sR = clipR - viewLeft;
+    ctx.fillStyle = '#d8d8d8';
+    ctx.fillRect(sL, 0, sR - sL, vh);
+  }
+}
+
+function drawStars(camX, camY) {
+  const viewLeft = camX - vw / 2;
+  const viewRight = camX + vw / 2;
+  const k0 = bandAt(viewLeft) - 1;
+  const k1 = bandAt(viewRight) + 1;
+
+  const M = 2400;
+  const offX = camX * 0.15, offY = camY * 0.15;
+
+  for (let k = k0; k <= k1; k++) {
+    if ((k & 1) === 0) continue;
+    const wL = BAND_OFFSET + k * BAND_WIDTH - state.time * BAND_SPEED;
+    const wR = wL + BAND_WIDTH;
+    const clipL = Math.max(viewLeft, wL);
+    const clipR = Math.min(viewRight, wR);
+    if (clipR <= clipL) continue;
+    const sL = clipL - viewLeft;
+    const sR = clipR - viewLeft;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(sL, 0, sR - sL, vh);
+    ctx.clip();
+
+    for (let i = 0; i < stars.length; i++) {
+      const s = stars[i];
+      let x = (s.x - offX) % M;
+      let y = (s.y - offY) % M;
+      if (x < 0) x += M;
+      if (y < 0) y += M;
+      if (x > vw || y > vh) continue;
+      ctx.globalAlpha = s.a * 0.7;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x | 0, y | 0, s.s, s.s);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+}
+
+function drawGrid(camX, camY) {
+  const viewLeft = camX - vw / 2;
+  const viewRight = camX + vw / 2;
+  const viewTop = camY - vh / 2;
+  const viewBottom = camY + vh / 2;
+  const k0 = bandAt(viewLeft) - 1;
+  const k1 = bandAt(viewRight) + 1;
+
+  for (let k = k0; k <= k1; k++) {
+    const wL = BAND_OFFSET + k * BAND_WIDTH - state.time * BAND_SPEED;
+    const wR = wL + BAND_WIDTH;
+    const clipL = Math.max(viewLeft, wL);
+    const clipR = Math.min(viewRight, wR);
+    if (clipR <= clipL) continue;
+
+    const isNight = (k & 1) === 1;
+    const gridColor = isNight ? '#2a2a2a' : '#a8a8a8';
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clipL, viewTop, clipR - clipL, viewBottom - viewTop);
+    ctx.clip();
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const tx0 = Math.floor(clipL / TILE);
+    const tx1 = Math.ceil(clipR / TILE);
+    const ty0 = Math.floor(viewTop / TILE);
+    const ty1 = Math.ceil(viewBottom / TILE);
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const x = tx * TILE + 0.5;
+      ctx.moveTo(x, viewTop); ctx.lineTo(x, viewBottom);
+    }
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const y = ty * TILE + 0.5;
+      ctx.moveTo(clipL, y); ctx.lineTo(clipR, y);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawBorder(camX, camY) {
+  const viewLeft = camX - vw / 2 - 80;
+  const viewRight = camX + vw / 2 + 80;
+  const top = camY - vh / 2 - 80;
+  const bottom = camY + vh / 2 + 80;
+  const k0 = bandAt(viewLeft) - 1;
+  const k1 = bandAt(viewRight) + 1;
+
+  for (let k = k0; k <= k1; k++) {
+    const bx = BAND_OFFSET + k * BAND_WIDTH - state.time * BAND_SPEED;
+    if (bx < viewLeft || bx > viewRight) continue;
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(bx - 3, top, 6, bottom - top);
+
+    ctx.save();
+    ctx.strokeStyle = '#ffffff';
+    ctx.globalAlpha = 0.9;
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 14]);
+    ctx.lineDashOffset = -state.time * 45;
+    ctx.beginPath();
+    ctx.moveTo(bx, top); ctx.lineTo(bx, bottom);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    const leftIsNight = ((k - 1) & 1) === 1;
+    ctx.font = 'bold 12px "Courier New", monospace';
+    ctx.textBaseline = 'middle';
+    for (let y = Math.floor(top / 320) * 320; y <= bottom; y += 320) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(bx - 78, y - 9, 68, 18);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'right';
+      ctx.fillText(leftIsNight ? 'NIGHT' : 'DAY', bx - 14, y);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(bx + 10, y - 9, 68, 18);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.fillText(leftIsNight ? 'DAY' : 'NIGHT', bx + 14, y);
+    }
+    ctx.restore();
+  }
+}
+
+function drawTiles(camX, camY) {
+  const left = camX - vw / 2 - TILE;
+  const right = camX + vw / 2 + TILE;
+  const top = camY - vh / 2 - TILE;
+  const bottom = camY + vh / 2 + TILE;
+  const tx0 = Math.floor(left / TILE);
+  const tx1 = Math.floor(right / TILE);
+  const ty0 = Math.floor(top / TILE);
+  const ty1 = Math.floor(bottom / TILE);
+
+  for (let ty = ty0; ty <= ty1; ty++) {
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const t = getTile(tx, ty);
+      if (!t) continue;
+      const px = tx * TILE;
+      const py = ty * TILE;
+      const night = isNightAt(px + TILE / 2);
+
+      if (t.t === 'mineral') {
+        const col = night ? '#ffffff' : '#000000';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px + 5, py + 5, TILE - 10, TILE - 10);
+        ctx.fillStyle = col;
+        ctx.fillRect(px + TILE / 2 - 3, py + TILE / 2 - 3, 6, 6);
+        if (t.prog > 0) {
+          ctx.fillStyle = night ? '#000000' : '#ffffff';
+          ctx.fillRect(px + 3, py + TILE - 9, TILE - 6, 5);
+          ctx.fillStyle = night ? '#ffffff' : '#000000';
+          ctx.fillRect(px + 3, py + TILE - 9, (TILE - 6) * Math.min(1, t.prog), 5);
+        }
+      }
+      else if (t.t === 'wall') {
+        const outer = night ? '#888888' : '#333333';
+        const inner = night ? '#000000' : '#dcdcdc';
+        ctx.fillStyle = outer;
+        ctx.fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
+        ctx.fillStyle = inner;
+        ctx.fillRect(px + 6, py + 6, TILE - 12, TILE - 12);
+        ctx.fillStyle = outer;
+        ctx.fillRect(px + 10, py + 10, TILE - 20, TILE - 20);
+      }
+      else if (t.t === 'battery') {
+        const col = night ? '#ffffff' : '#000000';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px + 8, py + 8, TILE - 16, TILE - 16);
+        const e = clamp(t.energy / BATTERY_MAX, 0, 1);
+        const inner = TILE - 22;
+        if (e > 0) {
+          ctx.fillStyle = col;
+          const h = inner * e;
+          ctx.fillRect(px + 11, py + 11 + (inner - h), inner, h);
+        }
+      }
+    }
+  }
+}
+
+function drawDebris() {
+  const h = DEBRIS_SIZE / 2;
+  for (let i = 0; i < debris.length; i++) {
+    const d = debris[i];
+    const night = isNightAt(d.x);
+    const coreCol = night ? '#ffffff' : '#000000';
+    const holeCol = night ? '#000000' : '#ffffff';
+    ctx.globalAlpha = 0.95;
+    ctx.fillStyle = coreCol;
+    ctx.fillRect(d.x - h, d.y - h, DEBRIS_SIZE, DEBRIS_SIZE);
+    ctx.fillStyle = holeCol;
+    ctx.fillRect(d.x - h + 3, d.y - h + 3, DEBRIS_SIZE - 6, DEBRIS_SIZE - 6);
+    ctx.fillStyle = coreCol;
+    ctx.fillRect(d.x - 1, d.y - 1, 2, 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawProjectiles() {
+  for (let i = 0; i < projectiles.length; i++) {
+    const p = projectiles[i];
+    const night = isNightAt(p.x);
+    const coreCol = night ? '#ffffff' : '#000000';
+    const holeCol = night ? '#000000' : '#ffffff';
+
+    if (p.shard) {
+      for (let j = 1; j <= 2; j++) {
+        const d = j * 6;
+        ctx.globalAlpha = 0.45 * (1 - j / 3);
+        ctx.fillStyle = coreCol;
+        ctx.fillRect(p.x - p.dx * d - 3, p.y - p.dy * d - 3, 6, 6);
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = coreCol;
+      ctx.fillRect(p.x - 5, p.y - 5, 10, 10);
+      ctx.fillStyle = holeCol;
+      ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+      continue;
+    }
+
+    for (let j = 1; j <= 6; j++) {
+      const d = j * 10;
+      ctx.globalAlpha = 0.40 * (1 - j / 7);
+      ctx.fillStyle = coreCol;
+      ctx.fillRect(p.x - p.dx * d - 4, p.y - p.dy * d - 4, 8, 8);
+    }
+
+    const pulse = 0.5 + 0.5 * Math.sin(state.time * 12 + i * 1.7);
+    ctx.globalAlpha = 0.3 + pulse * 0.4;
+    ctx.strokeStyle = coreCol;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(p.x - 10, p.y - 10, 20, 20);
+
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = coreCol;
+    ctx.fillRect(p.x - 6, p.y - 6, 12, 12);
+    ctx.fillStyle = holeCol;
+    ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawEnemy(e) {
+  if (e.dead) return;
+  const night = isNightAt(e.x);
+  const col = night ? '#ffffff' : '#000000';
+  const opp = night ? '#000000' : '#ffffff';
+  const ex = e.x, ey = e.y;
+
+  if (e.trapTimer > 0) {
+    const p = Math.min(1, e.trapTimer / ENEMY_TRAP_DELAY);
+    const rad = 14 + Math.sin(state.time * 40) * 2;
+    ctx.globalAlpha = 0.55 + 0.45 * Math.sin(state.time * 30);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(ex - rad, ey - rad, rad * 2, rad * 2);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = col;
+    ctx.fillRect(ex - 16, ey - 28, 32, 5);
+    ctx.fillStyle = opp;
+    ctx.fillRect(ex - 15, ey - 27, 30, 3);
+    ctx.fillStyle = col;
+    ctx.fillRect(ex - 15, ey - 27, 30 * p, 3);
+  }
+
+  if (e.speed) {
+    if (!night) {
+      for (let i = 1; i <= 2; i++) {
+        ctx.globalAlpha = 0.45 / i;
+        ctx.fillStyle = col;
+        ctx.fillRect(ex - e.facing.x * (14 + i * 7) - 2, ey - e.facing.y * (14 + i * 7) - 2, 4, 4);
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(ex, ey - 12); ctx.lineTo(ex + 12, ey);
+    ctx.lineTo(ex, ey + 12); ctx.lineTo(ex - 12, ey);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = opp;
+    ctx.beginPath();
+    ctx.moveTo(ex, ey - 6); ctx.lineTo(ex + 6, ey);
+    ctx.lineTo(ex, ey + 6); ctx.lineTo(ex - 6, ey);
+    ctx.closePath(); ctx.fill();
+  }
+  else if (e.armored) {
+    const pulse = 0.5 + 0.5 * Math.sin(state.time * 4 + ex * 0.1);
+    ctx.globalAlpha = 0.25 + pulse * 0.25;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(ex - 15, ey - 15, 30, 30);
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = col;
+    ctx.fillRect(ex - 12, ey - 12, 24, 24);
+    ctx.fillStyle = opp;
+    ctx.fillRect(ex - 8, ey - 8, 16, 16);
+    ctx.fillStyle = col;
+    ctx.fillRect(ex - 5, ey - 5, 10, 10);
+    ctx.fillStyle = opp;
+    ctx.fillRect(ex - 2, ey - 2, 4, 4);
+  } else {
+    ctx.fillStyle = col;
+    ctx.fillRect(ex - 10, ey - 10, 20, 20);
+    ctx.fillStyle = opp;
+    ctx.fillRect(ex - 5, ey - 5, 10, 10);
+  }
+
+  if (e.hitFlash > 0) {
+    ctx.globalAlpha = Math.min(1, e.hitFlash * 2);
+    ctx.fillStyle = opp;
+    const hs = e.speed ? 8 : (e.armored ? 12 : 10);
+    ctx.fillRect(ex - hs, ey - hs, hs * 2, hs * 2);
+    ctx.globalAlpha = 1;
+  }
+
+  if (!e.speed) {
+    ctx.fillStyle = col;
+    const ft = e.armored ? 15 : 13;
+    if (e.facing.x !== 0)
+      ctx.fillRect(ex + e.facing.x * ft - (e.facing.x < 0 ? 3 : 0), ey - 1, 3, 2);
+    else
+      ctx.fillRect(ex - 1, ey + e.facing.y * ft - (e.facing.y < 0 ? 3 : 0), 2, 3);
+  }
+
+  const hbW = 28, hbH = 4;
+  const hbX = ex - hbW / 2;
+  const hbY = ey - (e.armored ? 25 : 22);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = col;
+  ctx.fillRect(hbX - 1, hbY - 1, hbW + 2, hbH + 2);
+  ctx.fillStyle = opp;
+  ctx.fillRect(hbX, hbY, hbW, hbH);
+  ctx.fillStyle = col;
+  const hp = clamp(e.health / e.maxHealth, 0, 1);
+  ctx.fillRect(hbX, hbY, hbW * hp, hbH);
+}
+
+function drawEnemies() {
+  for (const e of enemies) drawEnemy(e);
+}
+
+function drawRover() {
+  const night = roverIsNight();
+  const rx = rover.x, ry = rover.y;
+  const shieldCol = night ? '#ffffff' : '#000000';
+
+  for (let i = 0; i < rover.shield; i++) {
+    const hs = Math.round(12 + i * 1.45);
+    ctx.globalAlpha = 0.16 + 0.52 * (i / 11);
+    ctx.strokeStyle = shieldCol;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(rx - hs, ry - hs, hs * 2, hs * 2);
+  }
+
+  const blink = rover.invulT > 0 && Math.floor(state.time * 18) % 2 === 0;
+  ctx.globalAlpha = blink ? 0.2 : 1;
+
+  ctx.fillStyle = night ? '#ffffff' : '#000000';
+  ctx.fillRect(rx - ROVER_HALF, ry - ROVER_HALF, ROVER_HALF * 2, ROVER_HALF * 2);
+
+  const n = String(state.minerals);
+  ctx.fillStyle = night ? '#000000' : '#ffffff';
+  ctx.font = 'bold ' + (n.length > 2 ? 9 : 12) + 'px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(n, rx, ry + 1);
+
+  ctx.fillStyle = night ? '#ffffff' : '#000000';
+  ctx.globalAlpha = blink ? 0.2 : 0.85;
+  if (facing.x !== 0)
+    ctx.fillRect(rx + facing.x * (ROVER_HALF + 1) - (facing.x < 0 ? 3 : 0), ry - 1, 3, 2);
+  else
+    ctx.fillRect(rx - 1, ry + facing.y * (ROVER_HALF + 1) - (facing.y < 0 ? 3 : 0), 2, 3);
+  ctx.globalAlpha = 1;
+}
+
+function drawParticles() {
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    const night = isNightAt(p.x);
+    const a = clamp(p.life / p.maxLife, 0, 1);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = night ? '#ffffff' : '#000000';
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawRings() {
+  for (let i = 0; i < rings.length; i++) {
+    const r = rings[i];
+    const night = isNightAt(r.x);
+    const t = clamp(r.life / r.max, 0, 1);
+    const rad = r.r0 + (r.r1 - r.r0) * t;
+    ctx.globalAlpha = (1 - t) * 0.9;
+    ctx.strokeStyle = night ? '#ffffff' : '#000000';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(r.x - rad, r.y - rad, rad * 2, rad * 2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawBreach() {
+  if (state.breachT <= 0) return;
+  const k = state.breachT / BREACH_INVULN;
+  const strobe = Math.floor(state.time * 18) % 2 === 0;
+
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = strobe ? 'rgba(255,255,255,' + (0.35 * k).toFixed(3) + ')'
+                         : 'rgba(0,0,0,' + (0.45 * k).toFixed(3) + ')';
+  ctx.fillRect(0, 0, vw, vh);
+
+  const size = Math.round(Math.min(vw, vh) * 0.08);
+  ctx.font = 'bold ' + size + 'px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = strobe ? '#000000' : '#ffffff';
+  ctx.fillText('SHIELD BREACH', vw / 2, vh / 2);
+}
+
+function render() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const shx = state.shake > 0 ? (Math.random() - 0.5) * state.shake : 0;
+  const shy = state.shake > 0 ? (Math.random() - 0.5) * state.shake : 0;
+
+  drawBackground(cam.x + shx);
+  drawStars(cam.x + shx, cam.y + shy);
+
+  ctx.save();
+  ctx.translate(Math.round(vw / 2 - cam.x - shx), Math.round(vh / 2 - cam.y - shy));
+
+  drawGrid(cam.x, cam.y);
+  drawBorder(cam.x, cam.y);
+  drawTiles(cam.x, cam.y);
+  drawDebris();
+  drawProjectiles();
+  drawEnemies();
+  drawRover();
+  drawParticles();
+  drawRings();
+
+  ctx.restore();
+
+  drawBreach();
+
+  if (state.flash > 0) {
+    ctx.fillStyle = 'rgba(255,255,255,' + (state.flash * 0.32).toFixed(3) + ')';
+    ctx.fillRect(0, 0, vw, vh);
+  }
+}
+
+/* ================================================================
+   LOOP
+   ================================================================ */
+let lastTs = 0;
+function loop(ts) {
+  if (!lastTs) lastTs = ts;
+  let dt = (ts - lastTs) / 1000;
+  lastTs = ts;
+  if (dt > 0.05) dt = 0.05;
+  if (dt < 0) dt = 0;
+
+  if (state && state.started && !state.over) update(dt);
+  else if (state && state.started && state.over) {
+    updateParticles(dt);
+    state.flash = Math.max(0, state.flash - dt * 3.2);
+    state.shake = Math.max(0, state.shake - dt * 32);
+    if (alertTimer > 0) {
+      alertTimer -= dt;
+      if (alertTimer <= 0) document.getElementById('alert').classList.remove('show');
+    }
+  }
+  render();
+  requestAnimationFrame(loop);
+}
+
+/* ================================================================
+   UI CONTROLS
+   ================================================================ */
+const muteBtn = document.getElementById('muteBtn');
+const volSlider = document.getElementById('vol');
+muteBtn.addEventListener('click', () => {
+  AU.muted = !AU.muted;
+  muteBtn.textContent = AU.muted ? 'SOUND OFF' : 'SOUND ON';
+  if (AU.master) AU.master.gain.value = AU.muted ? 0 : AU.volume;
+});
+volSlider.addEventListener('input', () => {
+  AU.volume = parseInt(volSlider.value, 10) / 100;
+  if (AU.master && !AU.muted) AU.master.gain.value = AU.volume;
+});
+
+/* ================================================================
+   BOOT
+   ================================================================ */
+reset();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
