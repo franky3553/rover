@@ -1,24 +1,3 @@
-**Cambios, en esquema**
-- Empuje en invulnerabilidad:
-  - `triggerBreach` llama a `pushAwayUnits`.
-  - Cada enemigo a menos de 4 casillas es empujado hasta 4 casillas hacia fuera, por casillas libres.
-  - Los rovers veloces tampoco pueden empujarte mientras dura la invulnerabilidad.
-- Bug del rover veloz:
-  - El BFS se cortaba a 900 pasos, así que a larga distancia no llegaba a la meta y el rover se quedaba quieto.
-  - Ahora el límite es 2500 pasos y, si el BFS falla, usa un paso voraz hacia el rover.
-  - Al tocarte, el rover veloz ya no entra en tu casilla: se queda pegado y ataca.
-- Velocidad a distancia:
-  - Todos los rovers, incluidos los veloces, ganan hasta 2,5× de velocidad al pasar de 50 casillas de ti.
-  - Esa ventaja se pierde gradualmente (unos 2 s) al volver a menos de 50 casillas.
-- Escudo nocturno:
-  - De noche el escudo pierde 1 punto cada 1,2 s, sin importar si tienes batería.
-  - La batería cercana sigue recargando el escudo y compensa el consumo si es suficiente.
-  - Al llegar a cero aparece `SHIELD DEPLETED`.
-- Trade-offs:
-  - Con muchos rovers veloces lejanos el BFS puede notarse en FPS; si pasa, bajaría el límite o compartiría rutas.
-  - El empuje solo mueve a las unidades a casillas vacías, así que las que están pegadas a muros quedan donde están.
-
-html
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -42,6 +21,81 @@ html
   #hudBL { bottom:14px; left:14px; color:#666; font-size:9px; letter-spacing:1px; }
   #hudBR { bottom:14px; right:14px; display:flex; gap:10px;
     align-items:center; pointer-events:auto; }
+
+  /* Contador superior centrado de minerales */
+  #hudTopCenter {
+    position:absolute; top:12px; left:50%; transform:translateX(-50%);
+    display:flex; flex-direction:column; align-items:center; gap:2px;
+    padding:4px 18px 6px;
+    background:rgba(0,0,0,0.72);
+    border:1px solid rgba(255,255,255,0.22);
+    z-index:4;
+    isolation:isolate;
+  }
+  #hudTopCenter .top-lbl {
+    font-size:9px; letter-spacing:3px; color:#888; line-height:1;
+  }
+  #mineralCounterWrap {
+    position:relative;
+    display:inline-flex; align-items:center; justify-content:center;
+    min-width:96px; height:58px;
+    transform-origin:center center;
+    will-change:transform;
+  }
+  #hMineralsTop {
+    font-size:clamp(30px, 5vw, 54px);
+    font-weight:bold;
+    line-height:1;
+    letter-spacing:2px;
+    color:#fff;
+    padding:2px 8px;
+    transition:background-color .08s linear, color .08s linear;
+  }
+  #mineralCounterWrap.anim-gain {
+    animation:hudGain .34s ease-out forwards;
+  }
+  #mineralCounterWrap.anim-spend {
+    animation:hudSpend .36s ease-out forwards;
+  }
+  #mineralCounterWrap.anim-spend #hMineralsTop {
+    animation:hudSpendInvert .22s steps(2, end) 1;
+  }
+  #mineralCounterWrap.anim-lack {
+    animation:hudLack .42s ease-out forwards;
+  }
+  #mineralSparks {
+    position:absolute; inset:-6px -14px;
+    pointer-events:none; overflow:visible;
+  }
+  .hud-spark {
+    position:absolute; left:50%; top:50%;
+    width:3px; height:3px; background:#fff;
+    transform:translate(-50%, -50%);
+    opacity:0;
+  }
+  @keyframes hudGain {
+    0%   { transform:translateY(0) scale(1); }
+    45%  { transform:translateY(-3px) scale(1.12); }
+    100% { transform:translateY(0) scale(1); }
+  }
+  @keyframes hudSpend {
+    0%   { transform:translate(0, 0) scale(1); }
+    40%  { transform:translate(4px, -2px) scale(1.05); }
+    100% { transform:translate(0, 0) scale(1); }
+  }
+  @keyframes hudSpendInvert {
+    0%, 100% { background:transparent; color:#fff; }
+    50%      { background:#fff; color:#000; }
+  }
+  @keyframes hudLack {
+    0%   { transform:translateX(0) scale(1); }
+    20%  { transform:translateX(-4px) scale(1.03); }
+    40%  { transform:translateX(4px) scale(1.03); }
+    60%  { transform:translateX(-3px) scale(1.02); }
+    80%  { transform:translateX(2px) scale(1.01); }
+    100% { transform:translateX(0) scale(1); }
+  }
+
   .stat { display:flex; justify-content:space-between; width:180px; gap:10px; }
   .lbl { color:#666; font-size:9px; }
   .val { color:#fff; font-size:12px; font-weight:bold; }
@@ -59,7 +113,7 @@ html
   }
   #alert.show { opacity:1; }
   #waveAlert {
-    position:absolute; top:100px; left:50%; transform:translateX(-50%);
+    position:absolute; top:112px; left:50%; transform:translateX(-50%);
     font-size:18px; letter-spacing:6px; padding:11px 26px;
     border:2px solid #fff; background:#000; color:#fff;
     opacity:0; transition:opacity .2s; white-space:nowrap;
@@ -71,7 +125,7 @@ html
     background:#fff; color:#000;
     animation:pulseAlert .35s ease-in-out infinite alternate;
   }
-  @keyframes pulseAlert { from { transform:translateX(-50%) scale(1); } to { transform:translateX(-50%) scale(1.06); } }
+  @keyframes pulseAlert { from { transform:translateX(-50%) scale(1); } to { transform:translateX(-50%) scale(1.04); } }
   .overlay { position:absolute; inset:0; display:flex; flex-direction:column;
     align-items:center; justify-content:center;
     background:rgba(0,0,0,.9); z-index:10;
@@ -88,14 +142,81 @@ html
   button:hover { background:#fff; color:#000; }
   input[type=range] { width:80px; height:16px; accent-color:#fff;
     background:#000; cursor:pointer; }
+  /* ===== Sistema de popups reutilizables ===== */
+  .gp-popup {
+    position:absolute; right:20px; top:50%; translate:0 -50%; display:none;
+    transform-origin:50% 50%; z-index:6; pointer-events:none;
+    background:#ece8de; color:#000; border:2px solid #000;
+    box-shadow:6px 6px 0 #000; padding:10px 12px 12px; text-align:center;
+  }
+  .gp-popup.gp-active { display:block; }
+  .gp-popup.gp-in  { animation:gpIn .55s cubic-bezier(.2,1.4,.4,1) both; }
+  .gp-popup.gp-out { animation:gpOut .45s cubic-bezier(.6,0,.8,.2) both; }
+  .gp-title { font-weight:bold; font-size:13px; letter-spacing:3px;
+    background:#000; color:#fff; padding:4px 6px; margin-bottom:8px; }
+  .gp-cv { display:block; position:static; margin:0 auto; border:1px solid #000;
+    image-rendering:pixelated; }
+  .gp-desc { font-size:10px; letter-spacing:2px; line-height:1.5;
+    font-weight:bold; margin-top:8px; }
+  @keyframes gpIn {
+    0%   { transform:translate(70%,-60%) scale(.2) rotate(-18deg); opacity:0; }
+    55%  { transform:translate(-3%,2%) scale(1.06) rotate(2deg); opacity:1; }
+    80%  { transform:translate(1%,0) scale(.98) rotate(-.5deg); opacity:1; }
+    100% { transform:none; opacity:1; }
+  }
+  /* Tutoriales: terminal minimalista tipo StarCraft */
+  .gp-popup.gp-term { background:#06090b; color:#9dff7a; border:1px solid #9dff7a;
+    box-shadow:0 0 16px rgba(157,255,122,.3); padding:0 0 12px; text-align:left; }
+  .gp-popup.gp-term .gp-title { background:#9dff7a; color:#06090b; font-size:11px; letter-spacing:3px;
+    margin:0 0 8px; padding:5px 10px; text-align:left; }
+  .gp-popup.gp-term .gp-cv { border:1px solid #16301a; margin:0 12px; width:240px; height:240px; }
+  .gp-popup.gp-term .gp-desc { color:#ffb020; font-size:10px; letter-spacing:2px; margin:8px 12px 0; text-align:left; }
+  /* Banner de territorio conquistado: mismo estilo que SHIELD BREACH (intense) */
+  .cq-banner { position:absolute; left:50%; top:42%; z-index:20; pointer-events:none;
+    transform:translate(-50%,-50%); text-align:center; font-family:"Courier New", monospace;
+    animation:cqIn .9s cubic-bezier(.2,1.6,.4,1) both; }
+  .cq-banner.cq-out { animation:cqOut .7s ease-in forwards; }
+  .cq-title { display:inline-block; font-size:clamp(34px,8vw,96px); font-weight:bold; letter-spacing:6px;
+    background:#fff; color:#000; border:2px solid #fff; padding:12px 28px; white-space:nowrap;
+    animation:cqBlink .35s ease-in-out infinite alternate; }
+  @keyframes cqBlink { from { transform:scale(1); } to { transform:scale(1.04); } }
+  @keyframes cqIn {
+    0%   { transform:translate(-50%,-50%) scale(3) rotate(-8deg); opacity:0; }
+    60%  { transform:translate(-50%,-50%) scale(.92) rotate(1.5deg); opacity:1; }
+    100% { transform:translate(-50%,-50%) scale(1) rotate(0); opacity:1; }
+  }
+  @keyframes cqOut {
+    0%   { opacity:1; transform:translate(-50%,-50%) scale(1); }
+    100% { opacity:0; transform:translate(-50%,-60%) scale(1.25); }
+  }
+  @keyframes gpOut {
+    0%   { transform:none; opacity:1; }
+    30%  { transform:translate(-2%,-2%) scale(1.03) rotate(-1deg); opacity:1; }
+    100% { transform:translate(60%,90%) scale(.15) rotate(20deg); opacity:0; }
+  }
 </style>
 </head>
 <body>
 <canvas id="cv"></canvas>
 
 <div id="hud">
+  <div id="hudTopCenter">
+    <div class="top-counter">
+      <span class="top-lbl">MINERALS</span>
+      <div id="mineralCounterWrap">
+        <span id="hMineralsTop">0</span>
+        <div id="mineralSparks" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div class="top-counter">
+      <span class="top-lbl">TERRITORY</span>
+      <div id="territoryCounterWrap">
+        <span id="hTerritoryTop">0.00%</span>
+      </div>
+    </div>
+  </div>
   <div id="hudTL" class="panel">
-    <div class="stat"><span class="lbl">MINERALS</span><span class="val" id="hMinerals">0</span></div>
+    <div class="stat"><span class="lbl">MODE</span><span class="val" id="hMode">SLOW</span></div>
     <div class="stat"><span class="lbl">SHIELD</span><span class="pips" id="hShield"></span></div>
     <div class="stat"><span class="lbl">HULL</span><span class="pips" id="hHealth"></span></div>
     <div class="stat"><span class="lbl">ZONE</span><span class="val" id="zone">DAY</span></div>
@@ -113,6 +234,7 @@ html
     <input type="range" id="vol" min="0" max="100" value="50" aria-label="Volume">
   </div>
 </div>
+
 
 <div id="alert"></div>
 <div id="waveAlert"></div>
@@ -138,8 +260,13 @@ html
    ================================================================ */
 const TILE  = 32;
 const CHUNK = 16;
-const SPAWN_TILE_X = 8;
-const SPAWN_TILE_Y = 8;
+const MAP_SIZE = 50;
+const STATION_GAP = 20;                      // casillas de separación entre estaciones
+const STATION_OFFSET_X = MAP_SIZE + STATION_GAP; // origen X de la estación 2 (a la derecha)
+const WORLD_W = MAP_SIZE * 2 + STATION_GAP;  // ancho total: estación 1 + hueco + estación 2
+const WORLD_H = MAP_SIZE;
+const SPAWN_TILE_X = 25;
+const SPAWN_TILE_Y = 25;
 
 const BAND_SPEED  = 24;
 const BAND_PERIOD = 60;
@@ -148,11 +275,22 @@ const BAND_OFFSET = -448;
 
 const ROVER_HALF = 10;
 const MOVE_INTERVAL = 0.07;
+const MOVE_COST = 1;                 // minerales por paso en modo normal
+const SHOT_COST = 1;                 // minerales por disparo
 const MINE_PER_PRESS = 0.25;
-const WALL_COST = 1;
-const BATTERY_COST = 3;
+const MINE_REWARD = 20;              // x20 (antes x10)
+const REACTOR_COST = 300;            // minerales para activar un reactor formado
+const PUSHER_RANGE = 4;              // casillas a la redonda que empujan enemigos
+const PUSHER_PUSH_TILES = 3;         // casillas que recorre cada enemigo empujado
+const PUSHER_WAVE_DUR = 0.5;         // s que dura la onda expansiva visual
+const PUSHER_TICK = 0.1;             // s por tick interno de la estructura
+const PUSHER_PUSH_TICKS = 5;         // empuja cada 5 ticks = 0,5 s
+const PUSHER_QUICK_TICKS = 10;       // empuje a menos de 1 s del anterior gasta batería
+const PUSHER_LOCK_TICKS = 50;        // 5 s hasta recarga total tras descargarse
+const WALL_COST = 10;                // x10 (antes 1)
+const BATTERY_COST = 30;             // x10 (antes 3)
 const MAX_SHIELD = 12;
-const MAX_HEALTH = 5;
+const MAX_HEALTH = 15;
 const BATTERY_MAX = 100;
 const BATTERY_LAYER_COST = 10;
 const BATTERY_RANGE = 112;
@@ -171,14 +309,17 @@ const WAVE_DURATION = 30;
 const PLAYER_SHOT_SPEED = 460;
 const ENEMY_HP = 8;
 const ARMORED_HP = 5;
-const ENEMY_MOVE_CD = 0.35;
-const ENEMY_SHOOT_CD = 2.0;
+const ENEMY_MOVE_CD = 0.28;
+const ENEMY_SHOOT_CD = 1.2;          // antes 2.0
+const ENEMY_SHOT_DAMAGE = 3;         // daño por disparo de rover normal/blindado
+const ENEMY_MIN_DIST = 6;            // distancia mínima al jugador (casillas), solo rover normal
 const ENEMY_WALL_CD = 2.2;
 const ENEMY_SHOT_SPEED = 330;
 const ENEMY_TRAP_DELAY = 1.0;
-const ENEMY_TRAP_REWARD = 50;
-const ENEMY_KILL_REWARD = 3;
+const ENEMY_TRAP_REWARD = 500;       // x10
+const ENEMY_KILL_REWARD = 30;        // x10
 const ARMORED_CONTACT_CD = 1.0;
+const ENEMY_CONTACT_DAMAGE = 2;      // daño por contacto (armored / speed)
 const TRAP_BFS_MAX = 300;
 
 /* Velocidad a distancia: todos los rovers se aceleran lejos del jugador */
@@ -188,7 +329,7 @@ const FAR_BOOST_RATE = 0.5;          // boost/s al subir o bajar (~2 s)
 
 /* Rover veloz */
 const SPEED_HP = 6;
-const SPEED_MOVE_CD_DAY = 0.1;
+const SPEED_MOVE_CD_DAY = 0.08;
 const SPEED_MOVE_CD_NIGHT = ENEMY_MOVE_CD;
 const SPEED_CONTACT_CD = 1.0;
 const SPEED_PUSH_TILES = 4;
@@ -196,7 +337,7 @@ const SPEED_BOUNCE_TIME = 0.3;
 const SPEED_BFS_MAX = 2500;
 const SPEED_FIRST_WAVE = 4;
 const SPEED_EVERY_WAVES = 4;
-const SPEED_KILL_REWARD = 5;
+const SPEED_KILL_REWARD = 50;        // x10
 
 /* Wall explosion on trap */
 const WALL_EXPLOSION_CAP = 25;
@@ -220,11 +361,11 @@ const DEBRIS_WEIGHT_WALL = 1;
 const DEBRIS_WEIGHT_ROVER = 2;
 const DEBRIS_WEIGHT_BATTERY = 3;
 const DEBRIS_LIFE = 10;
-const DEBRIS_RATE_PER_WEIGHT = 25;
-const DEBRIS_MAX_RATE = 1000;
-const DEBRIS_MAX_ALIVE = 800;
+const DEBRIS_RATE_PER_WEIGHT = 12.5;
+const DEBRIS_MAX_RATE = 500;
+const DEBRIS_MAX_ALIVE = 400;
 const DEBRIS_MAX_PER_FRAME = 50;
-const DEBRIS_BURST_PER_WEIGHT = 6;
+const DEBRIS_BURST_PER_WEIGHT = 3;
 const DEBRIS_SCATTER_TILES = 2;
 const DEBRIS_LIMIT = 40;
 const DEBRIS_REFRESH = 0.25;
@@ -232,6 +373,15 @@ const DEBRIS_MIN_PLAYER_DIST = 40;
 const DEBRIS_SIZE = 10;
 const DEBRIS_SPEED_MIN = 20;
 const DEBRIS_SPEED_MAX = 60;
+
+/* Feedback de minerales */
+const FLOATER_LIFE = 0.9;
+const GAIN_ANIM_DUR = 0.34;
+const SPEND_ANIM_DUR = 0.36;
+const LACK_ANIM_DUR = 0.42;
+const LACK_SOUND_CD = 0.3;           // evita repetir el sonido de falta
+const DEPLETE_DUR = 1.0;             // efecto de agotamiento total
+const BIG_GAIN_REF = 200;            // a partir de esta cantidad el "+N" crece más
 
 /* ================================================================
    GLOBALS
@@ -250,6 +400,17 @@ let particles = [];
 let rings = [];
 let stars = [];
 
+/* Feedback de minerales */
+let floaters = [];
+let mAnim = null;                    // { kind: 'gain'|'spend'|'lack', t, dur }
+let spendSparks = [];                // chispas DOM contenidas en el HUD
+let lackSoundCD = 0;
+let depleteFx = null;                // { t, dur } al pasar a 0 minerales
+
+const mineralWrapEl = document.getElementById('mineralCounterWrap');
+const mineralTopEl = document.getElementById('hMineralsTop');
+const mineralSparksEl = document.getElementById('mineralSparks');
+
 /* Basura espacial */
 let debrisCells = new Map();
 let debris = [];
@@ -259,6 +420,7 @@ let debrisAccum = 0;
 
 let held = new Set();
 let order = [];
+let pendingSteps = [];               // pulsaciones nuevas (modo lento)
 let keys = { o: false, i: false };
 let facing = { x: 1, y: 0 };
 let moveCooldown = 0;
@@ -274,6 +436,7 @@ let musicTimer = null;
 
 let lastShield = -1, lastHealth = -1, lastMinerals = -1;
 let lastZone = '', lastBatCount = -1, lastBatEnergy = -1, lastDebris = -1;
+let lastMode = '';
 let alertTimer = 0;
 let lastInNight = false;
 
@@ -292,7 +455,6 @@ const DIRMAP = {
 const DIRVEC = { u:{x:0,y:-1}, d:{x:0,y:1}, l:{x:-1,y:0}, r:{x:1,y:0} };
 
 /* Fuentes que pueden detonar baterías (la basura no) */
-const BATTERY_TRIGGER_SOURCES = new Set(['player', 'rover', 'battery']);
 
 /* ================================================================
    UTIL
@@ -300,6 +462,142 @@ const BATTERY_TRIGGER_SOURCES = new Set(['player', 'rover', 'battery']);
 const clamp = (v,a,b) => v<a?a:v>b?b:v;
 const rnd = (a,b) => a + Math.random()*(b-a);
 const rndi = (a,b) => Math.floor(a + Math.random()*(b-a+1));
+
+/* ================================================================
+   MINERALS — control centralizado de ganancias y gastos
+   ================================================================ */
+function isSlowMode() { return state.minerals <= 0; }
+
+/* Único punto de gasto. Devuelve false si no hay minerales suficientes. */
+function spendMinerals(n) {
+  if (!(n > 0)) return true;
+  if (state.minerals < n) {
+    notifyLack();
+    return false;
+  }
+  const before = state.minerals;
+  state.minerals -= n;
+  triggerMineralAnim('spend');
+  spawnSpendSparks();
+  if (before > 0 && state.minerals === 0) onMineralsDepleted();
+  return true;
+}
+
+/* Único punto de ganancia. */
+function gainMinerals(amount, wx, wy) {
+  if (!state || !(amount > 0)) return;
+  state.minerals += amount;
+  depleteFx = null;
+  const scale = 1 + Math.min(1.4, Math.log10(1 + amount / BIG_GAIN_REF) * 1.4);
+  floaters.push({ x: wx, y: wy, text: '+' + amount, life: 0, max: FLOATER_LIFE, scale });
+  triggerMineralAnim('gain');
+}
+
+/* Acción que requiere minerales sin tenerlos: vibración y, solo a 0, sonido (con cooldown) */
+function notifyLack() {
+  triggerMineralAnim('lack');
+  if (state.minerals === 0 && lackSoundCD <= 0) {
+    lackSoundCD = LACK_SOUND_CD;
+    sfx('noResource');
+  }
+}
+
+/* Paso en modo lento: aviso visual de falta, sin sonido de falta */
+function triggerLackAnim() { triggerMineralAnim('lack'); }
+
+function triggerMineralAnim(kind) {
+  const dur = kind === 'gain' ? GAIN_ANIM_DUR
+            : kind === 'spend' ? SPEND_ANIM_DUR
+            : LACK_ANIM_DUR;
+  mAnim = { kind, t: 0, dur };
+
+  mineralWrapEl.classList.remove('anim-gain', 'anim-spend', 'anim-lack');
+  void mineralWrapEl.offsetWidth;
+  mineralWrapEl.classList.add('anim-' + kind);
+}
+
+/* Chispas sutiles y contenidas alrededor del contador del HUD */
+function spawnSpendSparks() {
+  for (let i = 0; i < 5; i++) {
+    const a = rnd(-Math.PI * 0.85, Math.PI * 0.85);
+    const sp = rnd(24, 52);
+    const maxLife = rnd(0.18, 0.28);
+    const el = document.createElement('span');
+    el.className = 'hud-spark';
+    mineralSparksEl.appendChild(el);
+    spendSparks.push({
+      el,
+      x: 0, y: 0,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp,
+      life: maxLife,
+      maxLife
+    });
+  }
+}
+
+function clearSpendSparks() {
+  for (const s of spendSparks) {
+    if (s.el && s.el.parentNode) s.el.parentNode.removeChild(s.el);
+  }
+  spendSparks = [];
+}
+
+/* Efecto exagerado al quedarse exactamente en 0 (solo en la transición) */
+function onMineralsDepleted() {
+  depleteFx = { t: 0, dur: DEPLETE_DUR };
+  addParticles(rover.x, rover.y, 140, 520);
+  addRing(rover.x, rover.y, 16, 130);
+  addRing(rover.x, rover.y, 40, 170);
+  addRing(rover.x, rover.y, 70, 210);
+  state.shake = Math.min(state.shake + 24, 28);
+  state.flash = Math.min(1, state.flash + 0.6);
+  sfx('energyDrain');
+  flashAlert('MINERALS DEPLETED');
+}
+
+function updateFloaters(dt) {
+  for (let i = floaters.length - 1; i >= 0; i--) {
+    const f = floaters[i];
+    f.life += dt;
+    if (f.life >= f.max) floaters.splice(i, 1);
+  }
+}
+
+function updateMineralAnim(dt) {
+  if (lackSoundCD > 0) lackSoundCD = Math.max(0, lackSoundCD - dt);
+  if (!mAnim) return;
+  mAnim.t += dt;
+  if (mAnim.t >= mAnim.dur) {
+    mAnim = null;
+    mineralWrapEl.classList.remove('anim-gain', 'anim-spend', 'anim-lack');
+  }
+}
+
+function updateSpendSparks(dt) {
+  for (let i = spendSparks.length - 1; i >= 0; i--) {
+    const s = spendSparks[i];
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.vx *= 0.88;
+    s.vy *= 0.88;
+    s.life -= dt;
+    if (s.life <= 0) {
+      if (s.el && s.el.parentNode) s.el.parentNode.removeChild(s.el);
+      spendSparks.splice(i, 1);
+      continue;
+    }
+    const a = clamp(s.life / s.maxLife, 0, 1) * 0.75;
+    s.el.style.opacity = a.toFixed(2);
+    s.el.style.transform = `translate(calc(-50% + ${s.x.toFixed(1)}px), calc(-50% + ${s.y.toFixed(1)}px))`;
+  }
+}
+
+function updateDepleteFx(dt) {
+  if (!depleteFx) return;
+  depleteFx.t += dt;
+  if (depleteFx.t >= depleteFx.dur) depleteFx = null;
+}
 
 /* ================================================================
    DAY / NIGHT
@@ -366,7 +664,44 @@ function getChunk(cx, cy) {
   if (!c) { c = generateChunk(cx, cy); chunks.set(k, c); }
   return c;
 }
+const BORDER_TILE = { t: 'border' };
+const conquered = new Uint8Array(WORLD_W * WORLD_H);
+let conqueredCount = 0;
+let lastConquered = -1;
+const TERRITORY_WIN_PCT = 50;     // al superarlo, la onda verde cubre el mapa y regenera la vida
+let territoryWon = false;
+let greenWave = null;
+const GREEN_WAVE_SPEED = 18;      // casillas por segundo
+const PUSHER_COST = 1000;         // minerales para activar una empujadora formada
+const PUSHER_TUT_AT = 1000;       // minerales que muestran el tutorial
+const PUSHER_CLAIM_RADIUS = 3;    // casillas a la redonda de la estructura de empuje
+const pusherClaimed = new Set();
+const pusherPaid = new Set();
+const pusherWaiting = new Set();
+// 0 = estación 1, 1 = estación 2, -1 = fuera de ambas (hueco o exterior)
+function stationOf(tx, ty) {
+  if (ty < 0 || ty >= WORLD_H) return -1;
+  if (tx >= 0 && tx < MAP_SIZE) return 0;
+  if (tx >= STATION_OFFSET_X && tx < STATION_OFFSET_X + MAP_SIZE) return 1;
+  return -1;
+}
+function inBounds(tx, ty) {
+  if (ty < 0 || ty >= WORLD_H) return false;
+  return (tx >= 0 && tx < MAP_SIZE) || (tx >= STATION_OFFSET_X && tx < STATION_OFFSET_X + MAP_SIZE);
+}
+function conquerTile(tx, ty) {
+  if (!inBounds(tx, ty)) return;
+  const idx = ty * WORLD_W + tx;
+  if (conquered[idx] === 0) {
+    conquered[idx] = 1;
+    if (tx < MAP_SIZE) conqueredCount++; // el territorio cuenta solo en la estación 1
+  }
+}
+function conqueredPercent() {
+  return (conqueredCount / (MAP_SIZE * MAP_SIZE)) * 100;
+}
 function getTile(tx, ty) {
+  if (!inBounds(tx, ty)) return BORDER_TILE;
   const cx = Math.floor(tx / CHUNK);
   const cy = Math.floor(ty / CHUNK);
   const lx = tx - cx * CHUNK;
@@ -374,6 +709,7 @@ function getTile(tx, ty) {
   return getChunk(cx, cy)[ly * CHUNK + lx];
 }
 function setTile(tx, ty, val) {
+  if (!inBounds(tx, ty)) return;
   const cx = Math.floor(tx / CHUNK);
   const cy = Math.floor(ty / CHUNK);
   const lx = tx - cx * CHUNK;
@@ -427,7 +763,14 @@ function reset() {
   projectiles = [];
   particles = [];
   rings = [];
+  floaters = [];
+  clearSpendSparks();
+  mAnim = null;
+  mineralWrapEl.classList.remove('anim-gain', 'anim-spend', 'anim-lack');
+  lackSoundCD = 0;
+  depleteFx = null;
   held.clear(); order.length = 0;
+  pendingSteps.length = 0;
   keys.o = false; keys.i = false;
   moveCooldown = 0;
   lastWallTile = null;
@@ -446,6 +789,24 @@ function reset() {
   facing = { x: 1, y: 0 };
 
   debrisCells = new Map();
+  reactorClaimed.clear();
+  reactorWaiting.clear();
+  pusherState.clear();
+  pusherClaimed.clear();
+  pusherPaid.clear();
+  pusherWaiting.clear();
+  pusherUnlocked = false;
+  lanzaderaUnlocked = false;
+  tutStep = 1;
+  lanzaderaKeys.clear();
+  lanzaderaPaid.clear();
+  lanzaderaWaiting.clear();
+  lanzaderas = [];
+  conquered.fill(0);
+  conqueredCount = 0;
+  lastConquered = -1;
+  territoryWon = false;
+  greenWave = null;
   debris = [];
   debrisLocal = { density: 0, nearby: [] };
   debrisRefreshT = 0;
@@ -467,6 +828,7 @@ function reset() {
 
   lastShield = -1; lastHealth = -1; lastMinerals = -1;
   lastZone = ''; lastBatCount = -1; lastBatEnergy = -1; lastDebris = -1;
+  lastMode = '';
   alertTimer = 0; intensity = 0;
 
   initStars();
@@ -487,7 +849,11 @@ window.addEventListener('keydown', (e) => {
   if (DIRMAP[e.code]) {
     e.preventDefault();
     const d = DIRMAP[e.code];
-    if (!held.has(d)) { held.add(d); order.push(d); }
+    if (!held.has(d)) {
+      held.add(d);
+      order.push(d);
+      if (pendingSteps.length < 4) pendingSteps.push(d);
+    }
     return;
   }
   if (e.code === 'KeyP') {
@@ -533,12 +899,14 @@ window.addEventListener('keyup', (e) => {
 window.addEventListener('mousedown', () => { if (state && !state.started) startGame(); });
 window.addEventListener('blur', () => {
   held.clear(); order.length = 0;
+  pendingSteps.length = 0;
   keys.o = false; keys.i = false;
   lastWallTile = null; lastBatteryTile = null;
 });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     held.clear(); order.length = 0;
+    pendingSteps.length = 0;
     keys.o = false; keys.i = false;
     lastWallTile = null; lastBatteryTile = null;
   }
@@ -556,15 +924,27 @@ function startGame() {
 /* ================================================================
    PLAYER SHOOTING
    ================================================================ */
+function destroyBlockByShot(tx, ty, t) {
+  if (t.t === 'battery') {
+    const idx = batteryList.indexOf(t);
+    if (idx >= 0) batteryList.splice(idx, 1);
+    t.exploded = true;
+  }
+  setTile(tx, ty, null);
+  addDebrisWeight(tx, ty, t.t === 'battery' ? DEBRIS_WEIGHT_BATTERY : DEBRIS_WEIGHT_WALL);
+  const cx = tx * TILE + TILE / 2, cy = ty * TILE + TILE / 2;
+  addParticles(cx, cy, 14, 140);
+  addRing(cx, cy, 3, 22);
+  sfx('wall');
+}
+
 function playerShoot() {
   if (!state || !state.started || state.over) return;
 
-  const nx = rover.tileX + facing.x;
-  const ny = rover.tileY + facing.y;
-  const t = getTile(nx, ny);
-  if (t && t.t === 'wall') {
-    addParticles(rover.x + facing.x * 22, rover.y + facing.y * 22, 6, 80);
-    return;
+  if (!rover.space && !spendMinerals(SHOT_COST)) return;
+  if (rover.space) {
+    rover.vx -= facing.x * SPACE_RECOIL;
+    rover.vy -= facing.y * SPACE_RECOIL;
   }
 
   projectiles.push({
@@ -599,9 +979,9 @@ function mineAction() {
       t.prog += MINE_PER_PRESS;
       if (t.prog >= 1) {
         setTile(tx, ty, null);
-        state.minerals += 1;
         const mx = tx * TILE + TILE / 2;
         const my = ty * TILE + TILE / 2;
+        gainMinerals(MINE_REWARD, mx, my);
         addParticles(mx, my, 12, 130);
         addRing(mx, my, 4, 28);
         anyCompleted = true;
@@ -614,28 +994,49 @@ function mineAction() {
 
 /* ================================================================
    MOVEMENT (player)
+   - Modo normal (minerales > 0): movimiento continuo, cada paso cuesta 1
+   - Modo lento (minerales = 0): un paso por pulsación nueva, sin coste
    ================================================================ */
 function updateMovement(dt) {
   moveCooldown -= dt;
+  if (rover.space) { updateSpace(dt); return; }
+
+  if (isSlowMode()) {
+    moveCooldown = 0;
+    if (pendingSteps.length === 0) return;
+    const d = pendingSteps.shift();
+    if (tryStep(d, false)) triggerLackAnim();
+    return;
+  }
+
+  pendingSteps.length = 0;
   const d = activeDir();
   if (!d) { moveCooldown = 0; return; }
   if (moveCooldown > 0) return;
+  tryStep(d, true);
+}
 
-  const v = DIRVEC[d];
+function tryStep(dirName, normal) {
+  const v = DIRVEC[dirName];
   const nx = rover.tileX + v.x;
   const ny = rover.tileY + v.y;
 
   const t = getTile(nx, ny);
-  if (t && t.t === 'mineral') return;
-  if (enemies.some(e => !e.dead && e.tx === nx && e.ty === ny)) return;
+  if (t && (t.t === 'mineral' || t.t === 'border')) return false;
+  if (enemies.some(e => !e.dead && e.tx === nx && e.ty === ny)) return false;
+
+  if (normal && !spendMinerals(MOVE_COST)) return false;
 
   rover.tileX = nx;
   rover.tileY = ny;
   rover.x = nx * TILE + TILE / 2;
   rover.y = ny * TILE + TILE / 2;
+  conquerTile(nx, ny);
   facing.x = v.x; facing.y = v.y;
-  moveCooldown = MOVE_INTERVAL;
+  moveCooldown = normal ? MOVE_INTERVAL : 0;
   ensureChunksAround(nx, ny);
+  sfx(normal ? 'moveNormal' : 'moveSlow');
+  return true;
 }
 
 /* ================================================================
@@ -644,10 +1045,6 @@ function updateMovement(dt) {
 function tryBuild(kind, silent) {
   if (state.over || !state.started) return false;
   const cost = kind === 'wall' ? WALL_COST : BATTERY_COST;
-  if (state.minerals < cost) {
-    if (!silent) flashAlert('NOT ENOUGH MINERALS');
-    return false;
-  }
 
   const tx = rover.tileX;
   const ty = rover.tileY;
@@ -656,7 +1053,7 @@ function tryBuild(kind, silent) {
     return false;
   }
 
-  state.minerals -= cost;
+  if (!spendMinerals(cost)) return false;
 
   if (kind === 'wall') {
     setTile(tx, ty, { t: 'wall' });
@@ -859,12 +1256,15 @@ function updateDebris(dt) {
 function spawnEnemy(kind) {
   const armored = kind === 'armored';
   const speed = kind === 'speed';
+  const home = stationOf(rover.tileX, rover.tileY);
+  if (home < 0) return; // en el espacio no aparecen enemigos
   for (let attempt = 0; attempt < 100; attempt++) {
     const angle = Math.random() * Math.PI * 2;
     const dist = 12 + Math.random() * 8;
     const tx = rover.tileX + Math.round(Math.cos(angle) * dist);
     const ty = rover.tileY + Math.round(Math.sin(angle) * dist);
     if (Math.abs(tx - rover.tileX) + Math.abs(ty - rover.tileY) < 10) continue;
+    if (stationOf(tx, ty) !== home) continue;
     if (getTile(tx, ty)) continue;
     ensureChunksAround(tx, ty);
 
@@ -1018,16 +1418,9 @@ function explodeWall(tx, ty) {
 
   sfx('impactWall');
   explosionDamage(tx, ty, BLAST_RADIUS);
-  detonateBatteriesNear(tx, ty, BLAST_RADIUS);
 }
 
 /* ---------- Battery explosion & chain ---------- */
-function detonateBatteriesNear(tx, ty, radius) {
-  const hits = batteryList.filter(b =>
-    !b.exploded && Math.hypot(b.tx - tx, b.ty - ty) <= radius);
-  for (const b of hits) explodeBattery(b);
-}
-
 function explodeBattery(b) {
   if (!b || b.exploded) return;
   b.exploded = true;
@@ -1067,40 +1460,6 @@ function explodeBattery(b) {
   }
 
   explosionDamage(b.tx, b.ty, BLAST_RADIUS);
-  detonateBatteriesNear(b.tx, b.ty, BLAST_RADIUS);
-}
-
-function tryEnemyDefenseWall(e) {
-  for (let i = 0; i < projectiles.length; i++) {
-    const p = projectiles[i];
-    if (!p.friendly) continue;
-    const toX = e.x - p.x;
-    const toY = e.y - p.y;
-    if (p.dx !== 0) {
-      if (Math.abs(toY) > 20) continue;
-      if (toX * p.dx <= 0) continue;
-    } else {
-      if (Math.abs(toX) > 20) continue;
-      if (toY * p.dy <= 0) continue;
-    }
-    const d = Math.abs(toX) + Math.abs(toY);
-    if (d > 250) continue;
-
-    let wdir;
-    if (p.dx !== 0) wdir = { x: p.dx > 0 ? -1 : 1, y: 0 };
-    else wdir = { x: 0, y: p.dy > 0 ? -1 : 1 };
-
-    const wtx = e.tx + wdir.x;
-    const wty = e.ty + wdir.y;
-    if (getTile(wtx, wty)) continue;
-
-    setTile(wtx, wty, { t: 'wall' });
-    addParticles(wtx * TILE + TILE / 2, wty * TILE + TILE / 2, 12, 120);
-    addRing(wtx * TILE + TILE / 2, wty * TILE + TILE / 2, 4, 26);
-    sfx('wall');
-    return true;
-  }
-  return false;
 }
 
 function killEnemy(e, byTrap) {
@@ -1109,15 +1468,14 @@ function killEnemy(e, byTrap) {
 
   addDebrisWeight(e.tx, e.ty, DEBRIS_WEIGHT_ROVER);
   explosionDamage(e.tx, e.ty, BLAST_RADIUS);
-  detonateBatteriesNear(e.tx, e.ty, BLAST_RADIUS);
 
   if (byTrap) {
-    state.minerals += ENEMY_TRAP_REWARD;
+    gainMinerals(ENEMY_TRAP_REWARD, e.x, e.y);
     addParticles(e.x, e.y, 40, 260);
     addRing(e.x, e.y, 4, 50);
     sfx('bodyHit');
   } else if (e.speed) {
-    state.minerals += SPEED_KILL_REWARD;
+    gainMinerals(SPEED_KILL_REWARD, e.x, e.y);
     addParticles(e.x, e.y, 90, 420);
     addRing(e.x, e.y, 4, 90);
     addRing(e.x, e.y, 4, 55);
@@ -1125,7 +1483,7 @@ function killEnemy(e, byTrap) {
     sfx('bodyHit');
     sfx('shieldHit');
   } else if (e.armored) {
-    state.minerals += ENEMY_KILL_REWARD;
+    gainMinerals(ENEMY_KILL_REWARD, e.x, e.y);
     addParticles(e.x, e.y, 80, 400);
     addRing(e.x, e.y, 4, 100);
     addRing(e.x, e.y, 4, 70);
@@ -1137,7 +1495,7 @@ function killEnemy(e, byTrap) {
     sfx('shieldHit');
     sfx('waveIntense');
   } else {
-    state.minerals += ENEMY_KILL_REWARD;
+    gainMinerals(ENEMY_KILL_REWARD, e.x, e.y);
     addParticles(e.x, e.y, 40, 250);
     addRing(e.x, e.y, 4, 60);
     flashAlert('ENEMY DESTROYED');
@@ -1164,7 +1522,8 @@ function enemyShoot(e) {
     speed: ENEMY_SHOT_SPEED,
     life: 6,
     friendly: false,
-    source: 'rover'
+    source: 'rover',
+    damage: ENEMY_SHOT_DAMAGE
   });
 }
 
@@ -1187,6 +1546,10 @@ function enemyMoveTowardPlayer(e) {
     const ny = e.ty + m.y;
     if (rover.tileX === nx && rover.tileY === ny) continue;
     if (enemies.some(o => o !== e && !o.dead && o.tx === nx && o.ty === ny)) continue;
+    if (!e.armored) {
+      const nd = Math.abs(rover.tileX - nx) + Math.abs(rover.tileY - ny);
+      if (nd < ENEMY_MIN_DIST) continue;
+    }
 
     const t = getTile(nx, ny);
     let wallToBreak = false;
@@ -1220,7 +1583,6 @@ function enemyMoveTowardPlayer(e) {
       sfx('wall');
       state.shake = Math.min(state.shake + 4, 12);
       explosionDamage(nx, ny, BLAST_RADIUS);
-      detonateBatteriesNear(nx, ny, BLAST_RADIUS);
     }
 
     if (batteryToBreak) {
@@ -1261,17 +1623,17 @@ function explosionDamage(tx, ty, radius) {
 
 function speedPassable(x, y, enemyTiles) {
   const t = getTile(x, y);
-  if (t && t.t === 'mineral') return false;
+  if (t && (t.t === 'mineral' || t.t === 'wall' || t.t === 'border')) return false;
   if (enemyTiles.has(x + ',' + y)) return false;
   return true;
 }
 
-/* BFS completo; si no llega (lejos), greedyStep toma el relevo */
 function speedPathStep(e, enemyTiles) {
   const startKey = e.tx + ',' + e.ty;
   const goalKey = rover.tileX + ',' + rover.tileY;
   const parent = new Map([[startKey, undefined]]);
   const q = [[e.tx, e.ty]];
+  // 4 direcciones cardinales (sin diagonales)
   const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
   let head = 0, found = false;
 
@@ -1284,7 +1646,7 @@ function speedPathStep(e, enemyTiles) {
       const nk = nx + ',' + ny;
       if (parent.has(nk)) continue;
       const t = getTile(nx, ny);
-      if (t && t.t === 'mineral') continue;
+      if (t && (t.t === 'mineral' || t.t === 'border')) continue;
       if (nk !== goalKey && enemyTiles.has(nk)) continue;
       parent.set(nk, key);
       q.push([nx, ny]);
@@ -1303,7 +1665,6 @@ function speedPathStep(e, enemyTiles) {
   return { x: sx, y: sy };
 }
 
-/* Paso voraz hacia el jugador: respaldo cuando el BFS no alcanza */
 function greedyStep(e, enemyTiles) {
   const dx = rover.tileX - e.tx;
   const dy = rover.tileY - e.ty;
@@ -1311,14 +1672,18 @@ function greedyStep(e, enemyTiles) {
   if (dx !== 0) opts.push({ x: Math.sign(dx), y: 0 });
   if (dy !== 0) opts.push({ x: 0, y: Math.sign(dy) });
   const side = Math.random() < 0.5 ? 1 : -1;
-  opts.push(Math.abs(dx) >= Math.abs(dy) ? { x: 0, y: side } : { x: side, y: 0 });
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    opts.push({ x: 0, y: side });
+  } else {
+    opts.push({ x: side, y: 0 });
+  }
 
   for (const m of opts) {
     const nx = e.tx + m.x;
     const ny = e.ty + m.y;
     if (rover.tileX === nx && rover.tileY === ny) continue;
     const t = getTile(nx, ny);
-    if (t && t.t === 'mineral') continue;
+    if (t && (t.t === 'mineral' || t.t === 'border')) continue;
     if (enemyTiles.has(nx + ',' + ny)) continue;
     return { x: nx, y: ny };
   }
@@ -1335,18 +1700,23 @@ function moveSpeedTo(e, nx, ny, enemyTiles) {
   ensureChunksAround(nx, ny);
 }
 
-function pushRover(e) {
-  let vx = 0, vy = 0;
-  const dx = rover.tileX - e.tx;
-  const dy = rover.tileY - e.ty;
-  if (Math.abs(dx) >= Math.abs(dy)) vx = dx === 0 ? 1 : Math.sign(dx);
-  else vy = Math.sign(dy);
+/* Empuje mutuo: jugador y Speed se separan en direcciones opuestas */
+function pushBothOnSpeedContact(e, enemyTiles) {
+  let dx = rover.tileX - e.tx;
+  let dy = rover.tileY - e.ty;
+  if (dx === 0 && dy === 0) {
+    dx = Math.random() < 0.5 ? 1 : -1;
+    dy = 0;
+  }
+  const sx = dx === 0 ? 0 : Math.sign(dx);
+  const sy = dy === 0 ? 0 : Math.sign(dy);
 
+  // Empujar al jugador alejándose del Speed
   for (let i = 0; i < SPEED_PUSH_TILES; i++) {
-    const nx = rover.tileX + vx;
-    const ny = rover.tileY + vy;
+    const nx = rover.tileX + sx;
+    const ny = rover.tileY + sy;
     const t = getTile(nx, ny);
-    if (t && t.t === 'mineral') break;
+    if (!inBounds(nx, ny) || (t && (t.t === 'mineral' || t.t === 'border'))) break;
     if (enemies.some(o => !o.dead && o.tx === nx && o.ty === ny)) break;
     rover.tileX = nx;
     rover.tileY = ny;
@@ -1354,6 +1724,24 @@ function pushRover(e) {
     rover.y = ny * TILE + TILE / 2;
   }
   ensureChunksAround(rover.tileX, rover.tileY);
+
+  // Empujar al Speed en dirección opuesta
+  enemyTiles.delete(e.tx + ',' + e.ty);
+  for (let i = 0; i < SPEED_PUSH_TILES; i++) {
+    const nx = e.tx - sx;
+    const ny = e.ty - sy;
+    const t = getTile(nx, ny);
+    if (!inBounds(nx, ny) || (t && (t.t === 'mineral' || t.t === 'border'))) break;
+    if (enemies.some(o => o !== e && !o.dead && o.tx === nx && o.ty === ny)) break;
+    if (rover.tileX === nx && rover.tileY === ny) break;
+    e.tx = nx;
+    e.ty = ny;
+    e.x = nx * TILE + TILE / 2;
+    e.y = ny * TILE + TILE / 2;
+  }
+  enemyTiles.add(e.tx + ',' + e.ty);
+  ensureChunksAround(e.tx, e.ty);
+  e.facing = { x: -sx, y: -sy };
 }
 
 function updateSpeedRover(e, dt, enemyTiles) {
@@ -1362,13 +1750,16 @@ function updateSpeedRover(e, dt, enemyTiles) {
   e.attackCD -= dt;
   e.bounceT -= dt;
 
-  // Contacto: empuja (si no eres invulnerable) y daña; no entra en tu casilla
-  const dist = Math.abs(rover.tileX - e.tx) + Math.abs(rover.tileY - e.ty);
-  if (dist <= 1) {
+  // Chebyshev: contacto también en diagonal
+  const distCheb = Math.max(
+    Math.abs(rover.tileX - e.tx),
+    Math.abs(rover.tileY - e.ty)
+  );
+  if (distCheb <= 1) {
     if (e.attackCD <= 0) {
       e.attackCD = SPEED_CONTACT_CD;
-      if (rover.invulT <= 0) pushRover(e);
-      hitRover(rover.x, rover.y);
+      if (rover.invulT <= 0) pushBothOnSpeedContact(e, enemyTiles);
+      hitRover(rover.x, rover.y, ENEMY_CONTACT_DAMAGE);
     }
     return;
   }
@@ -1376,13 +1767,20 @@ function updateSpeedRover(e, dt, enemyTiles) {
   if (e.moveCD > 0) return;
   e.moveCD += isNightAt(e.x) ? SPEED_MOVE_CD_NIGHT : SPEED_MOVE_CD_DAY;
 
-  // Rebote tras chocar con batería
   if (e.bounceT > 0) {
     const bx = e.tx + e.bounceDir.x;
     const by = e.ty + e.bounceDir.y;
     const bt = getTile(bx, by);
     if (bt && bt.t === 'battery') {
+      explodeBattery(bt);
+      moveSpeedTo(e, bx, by, enemyTiles);
+    } else if (bt && bt.t === 'wall') {
+      setTile(bx, by, null);
+      addParticles(bx * TILE + TILE / 2, by * TILE + TILE / 2, 10, 120);
+      addRing(e.x, e.y, 3, 20);
+      sfx('wall');
       e.bounceDir = { x: -e.bounceDir.x, y: -e.bounceDir.y };
+      e.bounceT = SPEED_BOUNCE_TIME;
     } else if (speedPassable(bx, by, enemyTiles)) {
       moveSpeedTo(e, bx, by, enemyTiles);
     } else {
@@ -1395,15 +1793,21 @@ function updateSpeedRover(e, dt, enemyTiles) {
   if (!step) return;
 
   const t = getTile(step.x, step.y);
-  if (t && t.t === 'battery') {
-    // Rebota en perpendicular: no la esquiva ni le hace nada
+  if (t && t.t === 'wall') {
     const sdx = step.x - e.tx;
-    e.bounceDir = sdx !== 0
-      ? { x: 0, y: Math.random() < 0.5 ? 1 : -1 }
-      : { x: Math.random() < 0.5 ? 1 : -1, y: 0 };
-    e.bounceT = SPEED_BOUNCE_TIME;
+    const sdy = step.y - e.ty;
+    setTile(step.x, step.y, null);
+    addParticles(step.x * TILE + TILE / 2, step.y * TILE + TILE / 2, 10, 120);
     addRing(e.x, e.y, 3, 20);
     sfx('wall');
+    e.bounceDir = { x: -sdx, y: -sdy };
+    e.bounceT = SPEED_BOUNCE_TIME;
+    return;
+  }
+  if (t && t.t === 'battery') {
+    // El Speed destruye la batería al chocar
+    explodeBattery(t);
+    moveSpeedTo(e, step.x, step.y, enemyTiles);
     return;
   }
 
@@ -1451,7 +1855,6 @@ function updateEnemies(dt) {
     enemyTiles.add(e.tx + ',' + e.ty);
   }
 
-  // PHASE 1: trap detection
   const trappedNow = new Set();
   for (const e of enemies) {
     if (e.dead) continue;
@@ -1459,7 +1862,6 @@ function updateEnemies(dt) {
     else e.trapTimer = 0;
   }
 
-  // PHASE 2: advance timers
   let killTrigger = false;
   for (const e of enemies) {
     if (e.dead) continue;
@@ -1469,7 +1871,6 @@ function updateEnemies(dt) {
     }
   }
 
-  // PHASE 3: kill ALL trapped + explode enclosing walls
   if (killTrigger) {
     const toKill = enemies.filter(e => !e.dead && trappedNow.has(e));
     const count = toKill.length;
@@ -1534,12 +1935,10 @@ function updateEnemies(dt) {
       : count + ' ENEMIES TRAPPED  +' + total);
   }
 
-  // PHASE 4: remove dead
   for (let i = enemies.length - 1; i >= 0; i--) {
     if (enemies[i].dead) enemies.splice(i, 1);
   }
 
-  // PHASE 4b: velocidad según distancia (sube lejos, baja cerca)
   for (const e of enemies) {
     if (e.dead) continue;
     const far = Math.hypot(e.tx - rover.tileX, e.ty - rover.tileY) > FAR_DISTANCE;
@@ -1547,7 +1946,6 @@ function updateEnemies(dt) {
     e.speedMult = 1 + e.boost * FAR_BOOST_MAX;
   }
 
-  // PHASE 5: live enemy AI
   for (const e of enemies) {
     if (e.dead) continue;
 
@@ -1562,18 +1960,13 @@ function updateEnemies(dt) {
     e.wallCD -= dt;
     e.attackCD -= dt;
 
-    if (!e.armored && e.wallCD <= 0) {
-      const built = tryEnemyDefenseWall(e);
-      e.wallCD = built ? ENEMY_WALL_CD : 0.3;
-    }
-
     const dx = rover.tileX - e.tx;
     const dy = rover.tileY - e.ty;
     const dist = Math.abs(dx) + Math.abs(dy);
 
     if (e.armored) {
       if (dist === 1 && e.attackCD <= 0) {
-        hitRover(rover.x, rover.y);
+        hitRover(rover.x, rover.y, ENEMY_CONTACT_DAMAGE);
         e.attackCD = ARMORED_CONTACT_CD;
       }
       if (e.moveCD <= 0) {
@@ -1585,12 +1978,10 @@ function updateEnemies(dt) {
         else if (dy !== 0) e.facing = { x: 0, y: Math.sign(dy) };
         if (dist <= 14 && e.shootCD <= 0) {
           enemyShoot(e);
-          e.shootCD = ENEMY_SHOOT_CD + Math.random() * 0.6;
+          e.shootCD = ENEMY_SHOOT_CD + Math.random() * 0.4;
         }
-      } else {
-        if (e.moveCD <= 0) {
-          if (enemyMoveTowardPlayer(e)) e.moveCD = ENEMY_MOVE_CD;
-        }
+      } else if (e.moveCD <= 0) {
+        if (enemyMoveTowardPlayer(e)) e.moveCD = ENEMY_MOVE_CD;
       }
     }
   }
@@ -1624,12 +2015,15 @@ function updateProjectiles(dt) {
     const ny = p.y + p.dy * p.speed * dt;
 
     if (p.friendly) {
-      // Los disparos del jugador no dañan a los rovers veloces
       let hit = false;
       for (const e of enemies) {
-        if (e.dead || e.speed) continue;
+        if (e.dead) continue;
         if (Math.abs(nx - e.x) < 15 && Math.abs(ny - e.y) < 15) {
-          damageEnemy(e, nx, ny);
+          if (e.speed) {
+            damageSpeed(e, 3);
+          } else {
+            damageEnemy(e, nx, ny);
+          }
           projectiles.splice(i, 1);
           hit = true;
           break;
@@ -1650,14 +2044,14 @@ function updateProjectiles(dt) {
       if (hit) continue;
       if ((p.playerGrace || 0) <= 0) {
         if (Math.abs(nx - rover.x) < 15 && Math.abs(ny - rover.y) < 15) {
-          hitRover(nx, ny);
+          hitRover(nx, ny, p.damage || 1);
           projectiles.splice(i, 1);
           continue;
         }
       }
     } else {
       if (Math.abs(nx - rover.x) < 15 && Math.abs(ny - rover.y) < 15) {
-        hitRover(nx, ny);
+        hitRover(nx, ny, p.damage || 1);
         projectiles.splice(i, 1);
         continue;
       }
@@ -1665,8 +2059,14 @@ function updateProjectiles(dt) {
 
     const t = getTile(Math.floor(nx / TILE), Math.floor(ny / TILE));
 
-    if (t && t.t === 'battery' && BATTERY_TRIGGER_SOURCES.has(p.source)) {
-      explodeBattery(t);
+    if (t && (t.t === 'battery' || t.t === 'wall') && p.friendly) {
+      // Disparo del jugador: destruye el bloque de un impacto, sin explosión
+      destroyBlockByShot(Math.floor(nx / TILE), Math.floor(ny / TILE), t);
+      projectiles.splice(i, 1);
+      continue;
+    }
+    if (t && t.t === 'battery') {
+      // Las baterías no reciben daño de proyectiles enemigos: el proyectil se frena
       projectiles.splice(i, 1);
       continue;
     }
@@ -1700,11 +2100,11 @@ function triggerBreach(px, py) {
   flashWaveAlert('SHIELD BREACH', true);
 }
 
-function hitRover(px, py) {
+function hitRover(px, py, dmg = 1) {
   if (rover.invulT > 0) return;
 
   if (rover.shield > 0) {
-    rover.shield--;
+    rover.shield = Math.max(0, rover.shield - dmg);
     if (rover.shield === 0) {
       triggerBreach(px, py);
     } else {
@@ -1714,13 +2114,13 @@ function hitRover(px, py) {
       sfx('shieldHit');
     }
   } else {
-    rover.health--;
+    rover.health = Math.max(0, rover.health - dmg);
     state.flash = 1;
     state.shake = 14;
     addParticles(px, py, 28, 230);
     addRing(px, py, 3, 48);
     sfx('bodyHit');
-    if (rover.health <= 0) { rover.health = 0; gameOver(); }
+    if (rover.health <= 0) gameOver();
   }
   updateHUD();
 }
@@ -1734,6 +2134,10 @@ function gameOver() {
    WAVES
    ================================================================ */
 function updateWaves(dt) {
+  if (conqueredPercent() > 50) {
+    wave.active = false;
+    return;
+  }
   if (wave.active) {
     wave.timeLeft -= dt;
     if (wave.timeLeft <= 0) {
@@ -1793,7 +2197,7 @@ function addParticles(x, y, n, speed) {
     });
   }
 }
-function addRing(x, y, r0, r1) { rings.push({ x, y, r0, r1, life: 0, max: 0.42 }); }
+function addRing(x, y, r0, r1, dur) { rings.push({ x, y, r0, r1, life: 0, max: dur || 0.42 }); }
 function updateParticles(dt) {
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i];
@@ -1823,6 +2227,952 @@ function flashWaveAlert(text, intense) {
   el.className = 'show' + (intense ? ' intense' : '');
   clearTimeout(el._t);
   el._t = setTimeout(() => { el.className = ''; }, 2400);
+}
+
+/* ================================================================
+   REACTORS (2x2 batteries surrounded by walls -> +100 minerals/sec)
+   ================================================================ */
+const reactorTimers = new Map();
+
+function isReactorFormation(tx, ty) {
+  // 2x2 batteries
+  for (let dy = 0; dy <= 1; dy++) {
+    for (let dx = 0; dx <= 1; dx++) {
+      const t = getTile(tx + dx, ty + dy);
+      if (!t || t.t !== 'battery') return false;
+    }
+  }
+  // Surrounding walls (all 12 perimeter tiles around the 2x2)
+  for (let dy = -1; dy <= 2; dy++) {
+    for (let dx = -1; dx <= 2; dx++) {
+      if (dx >= 0 && dx <= 1 && dy >= 0 && dy <= 1) continue;
+      const t = getTile(tx + dx, ty + dy);
+      if (!t || t.t !== 'wall') return false;
+    }
+  }
+  return true;
+}
+
+let reactorUnlocked = false;
+const reactorClaimed = new Set();
+const reactorWaiting = new Set();
+const REACTOR_CLAIM_RADIUS = 4; // casillas a la redonda del bloque 2x2
+
+function claimReactorArea(tx, ty) {
+  for (let y = ty - REACTOR_CLAIM_RADIUS; y <= ty + 1 + REACTOR_CLAIM_RADIUS; y++)
+    for (let x = tx - REACTOR_CLAIM_RADIUS; x <= tx + 1 + REACTOR_CLAIM_RADIUS; x++)
+      conquerTile(x, y);
+}
+
+/* ---- Popups reutilizables ----
+   createPopup({ id, title, desc, size, duration, draw(ctx, animT, size) })
+   showPopup(p) / hidePopup(p). Entra con gpIn, se cierra tras duration
+   segundos con gpOut. */
+const popups = [];
+
+function createPopup(cfg) {
+  const el = document.createElement('div');
+  el.id = cfg.id;
+  el.className = 'gp-popup' + (cfg.term ? ' gp-term' : '');
+  el.innerHTML = '<div class="gp-title"></div><canvas class="gp-cv"></canvas><div class="gp-desc"></div>';
+  el.querySelector('.gp-title').textContent = cfg.title;
+  el.querySelector('.gp-desc').innerHTML = cfg.desc;
+  const cv = el.querySelector('canvas');
+  cv.width = cfg.size;
+  cv.height = cfg.size;
+  document.body.appendChild(el);
+
+  const p = { el, ctx: cv.getContext('2d'), cfg, phase: 'idle', timer: 0, animT: 0 };
+  el.addEventListener('animationend', (e) => {
+    if (e.target !== el) return;
+    if (el.classList.contains('gp-out')) {
+      el.classList.remove('gp-out', 'gp-active');
+      p.phase = 'idle';
+    } else if (el.classList.contains('gp-in')) {
+      el.classList.remove('gp-in');
+      p.phase = 'show';
+    }
+  });
+  popups.push(p);
+  return p;
+}
+
+function showPopup(p) {
+  p.phase = 'in';
+  p.timer = p.cfg.duration;
+  p.animT = 0;
+  p.el.classList.remove('gp-out');
+  void p.el.offsetWidth; // reinicia la animación si ya se usó
+  p.el.classList.add('gp-active', 'gp-in');
+}
+
+function hidePopup(p) {
+  if (p.phase === 'idle' || p.phase === 'out') return;
+  p.phase = 'out';
+  p.el.classList.remove('gp-in');
+  p.el.classList.add('gp-out');
+}
+
+function updatePopups(dt) {
+  for (const p of popups) {
+    if (p.phase === 'idle') continue;
+    if (p.phase === 'in' || p.phase === 'show') {
+      p.timer -= dt;
+      if (p.timer <= 0 && p.phase === 'show') hidePopup(p);
+    }
+    p.animT += dt;
+    p.cfg.draw(p.ctx, p.animT, p.cfg.size);
+  }
+}
+
+const reactorTutPopup = createPopup({
+  id: 'reactorTut', title: 'REACTOR', desc: 'COSTE 300 &middot; +100 MIN/s',
+  size: 240, duration: 10, term: true, draw: drawReactorTut
+});
+
+const TUT_BATTERIES = [[2,2],[3,2],[3,3],[2,3]];
+const TUT_WALLS = [
+  [1,1],[2,1],[3,1],[4,1],
+  [4,2],[4,3],[4,4],
+  [3,4],[2,4],[1,4],
+  [1,3],[1,2]
+];
+
+
+function updateReactors(dt) {
+  if (!reactorUnlocked && state.minerals >= 300) {
+    reactorUnlocked = true;
+    showPopup(reactorTutPopup);
+  }
+
+  if (!reactorUnlocked) return;
+
+  const active = new Set();
+  if (batteryList.length >= 4) {
+    for (let i = 0; i < batteryList.length; i++) {
+      const b = batteryList[i];
+      if (!isReactorFormation(b.tx, b.ty)) continue;
+      const key = b.tx + ',' + b.ty;
+      if (active.has(key)) continue;
+      if (!reactorClaimed.has(key)) {
+        // Formación nueva: se paga 500 una vez para activarla
+        if (state.minerals < REACTOR_COST) {
+          if (!reactorWaiting.has(key)) {
+            reactorWaiting.add(key);
+            flashAlert('REACTOR NEEDS ' + REACTOR_COST);
+          }
+          continue;
+        }
+        spendMinerals(REACTOR_COST);
+        floaters.push({ x: (b.tx + 1) * TILE, y: b.ty * TILE, text: '-' + REACTOR_COST, life: 0, max: 1.6, scale: 5 });
+        reactorClaimed.add(key);
+        reactorWaiting.delete(key);
+        claimReactorArea(b.tx, b.ty);
+        flashAlert('REACTOR ONLINE');
+      }
+      active.add(key);
+      let t = (reactorTimers.get(key) || 0) + dt;
+      if (t >= 1.0) {
+        t -= 1.0;
+        const cx = (b.tx + 1) * TILE;
+        const cy = (b.ty + 1) * TILE;
+        gainMinerals(100, cx, cy);
+        if (Math.hypot(rover.x - cx, rover.y - cy) <= TILE * 5 && rover.shield < MAX_SHIELD) {
+          rover.shield = Math.min(MAX_SHIELD, rover.shield + 2);
+          addRing(rover.x, rover.y, 4, 24);
+        }
+      }
+      reactorTimers.set(key, t);
+    }
+  }
+  for (const key of reactorTimers.keys()) {
+    if (!active.has(key)) reactorTimers.delete(key);
+  }
+  // Un reactor destruido y reconstruido vuelve a pagar
+  for (const key of reactorClaimed) {
+    if (!active.has(key)) reactorClaimed.delete(key);
+  }
+  for (const key of reactorWaiting) {
+    if (!active.has(key)) reactorWaiting.delete(key);
+  }
+}
+
+/* ---- Estructura empujadora: bmb / mmm / bmb ----
+   Baterías en las 4 esquinas, muros en el resto del 3x3. */
+let pusherTimer = 0;
+let pusherTick = 0;
+const pusherState = new Map();
+function isPusherFormation(tx, ty) {
+  for (let dy = 0; dy < 3; dy++) {
+    for (let dx = 0; dx < 3; dx++) {
+      const t = getTile(tx + dx, ty + dy);
+      const corner = (dx !== 1) && (dy !== 1);
+      if (corner) { if (!t || t.t !== 'battery') return false; }
+      else if (!t || t.t !== 'wall') return false;
+    }
+  }
+  return true;
+}
+
+/* Empuja enemigos a la redonda; devuelve true si movió alguno */
+function pushEnemiesAround(cx, cy) {
+  const enemyTiles = new Set();
+  for (const e of enemies) if (!e.dead) enemyTiles.add(e.tx + ',' + e.ty);
+  let moved = false;
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const d0x = e.tx - cx, d0y = e.ty - cy;
+    if (Math.max(Math.abs(d0x), Math.abs(d0y)) > PUSHER_RANGE) continue;
+    if (d0x === 0 && d0y === 0) continue;
+    for (let k = 0; k < PUSHER_PUSH_TILES; k++) {
+      const dx = e.tx - cx, dy = e.ty - cy;
+      const opts = [];
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        if (dx !== 0) opts.push({ x: Math.sign(dx), y: 0 });
+        if (dy !== 0) opts.push({ x: 0, y: Math.sign(dy) });
+      } else {
+        if (dy !== 0) opts.push({ x: 0, y: Math.sign(dy) });
+        if (dx !== 0) opts.push({ x: Math.sign(dx), y: 0 });
+      }
+      let stepped = false;
+      for (const o of opts) {
+        const nx = e.tx + o.x, ny = e.ty + o.y;
+        if (getTile(nx, ny)) continue;
+        if (enemyTiles.has(nx + ',' + ny)) continue;
+        if (rover.tileX === nx && rover.tileY === ny) continue;
+        moveSpeedTo(e, nx, ny, enemyTiles);
+        stepped = true;
+        break;
+      }
+      if (!stepped) break;
+      moved = true;
+    }
+  }
+  return moved;
+}
+
+function drawReactors() {
+  if (reactorTimers.size === 0) return;
+  const pulse = 0.5 + 0.5 * Math.sin(state.time * 6);
+  const blink = Math.floor(state.time * 8) % 2 === 0;
+  ctx.save();
+  for (const key of reactorTimers.keys()) {
+    const [tx, ty] = key.split(',').map(Number);
+    const x = tx * TILE;
+    const y = ty * TILE;
+    const size = TILE * 2;
+    // Parpadeo de las 4 baterías interiores
+    for (let dy = 0; dy <= 1; dy++) {
+      for (let dx = 0; dx <= 1; dx++) {
+        const bx = (tx + dx) * TILE;
+        const by = (ty + dy) * TILE;
+        ctx.fillStyle = blink
+          ? 'rgba(255, 255, 255, 0.55)'
+          : 'rgba(255, 220, 60, 0.35)';
+        ctx.fillRect(bx + 3, by + 3, TILE - 6, TILE - 6);
+      }
+    }
+    ctx.strokeStyle = `rgba(255, 220, 60, ${(0.55 + 0.4 * pulse).toFixed(2)})`;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x + 2, y + 2, size - 4, size - 4);
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 12px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('REACTOR', x + TILE, y + TILE);
+  }
+  ctx.restore();
+}
+
+/* ---- Tutorial de la lanzadera (aparece a los 5000 minerales) ---- */
+let lanzaderaUnlocked = false;
+const lanzaderaPaid = new Set();
+const lanzaderaWaiting = new Set();
+const lanzaderaTutPopup = createPopup({
+  id: 'lanzaderaTut', title: 'LANZADERA', desc: 'COSTE 50000 &middot; SALE AL ESPACIO',
+  size: 240, duration: 10, term: true, draw: drawLanzaderaTut
+});
+
+
+/* ---- Tutoriales: estilo terminal minimalista ---- */
+const TT = { bg: '#06090b', fg: '#9dff7a', dim: '#2a5226', hot: '#ffb020', grid: '#16301a' };
+const TS = 240;
+function ttBg(c) { c.fillStyle = TT.bg; c.fillRect(0, 0, TS, TS); }
+function ttTxt(c, t, x, y, col, size, align) {
+  c.font = 'bold ' + (size || 11) + 'px "Courier New", monospace';
+  c.fillStyle = col || TT.fg;
+  c.textAlign = align || 'left';
+  c.textBaseline = 'middle';
+  c.fillText(t, x, y);
+}
+function ttHead(c, n, t) {
+  ttTxt(c, '0' + n + '  ' + t, 12, 16, TT.fg, 11);
+  c.fillStyle = TT.dim; c.fillRect(12, 28, TS - 24, 1);
+}
+function ttFoot(c, t, y) { ttTxt(c, t, TS / 2, y || 220, TT.hot, 10, 'center'); }
+function ttGrid(c, ox, oy, cols, rows, S) {
+  c.strokeStyle = TT.grid; c.lineWidth = 1;
+  for (let i = 0; i <= cols; i++) { c.beginPath(); c.moveTo(ox + i * S, oy); c.lineTo(ox + i * S, oy + rows * S); c.stroke(); }
+  for (let j = 0; j <= rows; j++) { c.beginPath(); c.moveTo(ox, oy + j * S); c.lineTo(ox + cols * S, oy + j * S); c.stroke(); }
+}
+function ttKey(c, label, x, y, w, on) {
+  c.fillStyle = on ? TT.fg : TT.bg; c.fillRect(x, y, w, 20);
+  c.strokeStyle = TT.fg; c.lineWidth = 1; c.strokeRect(x + 0.5, y + 0.5, w - 1, 19);
+  ttTxt(c, label, x + w / 2, y + 10, on ? TT.bg : TT.fg, 10, 'center');
+}
+function phaseOf(t, starts) { let k = 0; for (let i = 0; i < starts.length; i++) if (t >= starts[i]) k = i; return k; }
+
+/* 1) Controles: mover, disparar, muro, batería */
+
+/* 2) Captura: rodear al básico, mantener, recompensa */
+
+/* 3) Reactor: 2x2 baterías, muros alrededor, activo */
+function drawReactorTut(c, animT) {
+  const T = animT % 8;
+  const ph = phaseOf(T, [0, 2.5, 5]);
+  ttBg(c);
+  ttHead(c, ph + 1, ['BATERÍAS 2x2', 'MUROS', 'ACTIVO'][ph]);
+  const S = 26, ox = 42, oy = 46;
+  ttGrid(c, ox, oy, 6, 6, S);
+  const bats = [[2, 2], [3, 2], [2, 3], [3, 3]];
+  const walls = [];
+  for (let y = 1; y <= 4; y++) for (let x = 1; x <= 4; x++) if (!(x >= 2 && x <= 3 && y >= 2 && y <= 3)) walls.push([x, y]);
+  bats.forEach(([x, y], i) => { if (T >= i * 0.5 || ph > 0) ttBat(c, ox + x * S, oy + y * S, S, ph === 2 && Math.floor(T * 4) % 2 === 0); });
+  walls.forEach(([x, y], i) => { if (ph >= 1 && (T >= 2.5 + i * 0.15 || ph > 1)) ttWall(c, ox + x * S, oy + y * S, S); });
+  if (ph === 2) ttTxt(c, '+100 / s', TS / 2, 198, TT.hot, 12, 'center');
+  ttFoot(c, ph === 0 ? '4 BATERÍAS EN CUADRADO' : ph === 1 ? 'MURO EN LOS 12 BORDES' : 'ENERGÍA Y MINERAL', 224);
+}
+
+/* 4) Empujadora: baterías en esquinas, muros en el resto, empuje */
+function drawPusherTut(c, animT) {
+  const T = animT % 8;
+  const ph = phaseOf(T, [0, 1.5, 3.5]);
+  ttBg(c);
+  ttHead(c, ph + 1, ['ESQUINAS', 'MUROS', 'EMPUJE'][ph]);
+  const S = 30, ox = 45, oy = 52;
+  ttGrid(c, ox, oy, 5, 5, S);
+  const corners = [[1, 1], [3, 1], [1, 3], [3, 3]];
+  const mids = [[2, 1], [1, 2], [2, 2], [3, 2], [2, 3]];
+  corners.forEach(([x, y], i) => { if (T >= i * 0.3 || ph > 0) ttBat(c, ox + x * S, oy + y * S, S, ph === 2); });
+  mids.forEach(([x, y], i) => { if (ph >= 1 && (T >= 1.5 + i * 0.25 || ph > 1)) ttWall(c, ox + x * S, oy + y * S, S); });
+  if (ph === 2) {
+    const r = ((T - 3.5) % 1.2) / 1.2;
+    c.strokeStyle = TT.hot; c.lineWidth = 2; c.globalAlpha = 1 - r;
+    c.beginPath(); c.arc(ox + 2.5 * S, oy + 2.5 * S, 20 + r * 60, 0, Math.PI * 2); c.stroke();
+    c.globalAlpha = 1;
+  }
+  ttFoot(c, 'COSTE 1000 · EMPUJA CADA 0,5 s', 224);
+}
+
+/* 5) Lanzadera: patrón en el borde, pisar batería, salir al espacio */
+function drawLanzaderaTut(c, animT) {
+  const T = animT % 8;
+  const ph = phaseOf(T, [0, 2, 4.5]);
+  ttBg(c);
+  ttHead(c, ph + 1, ['PEGADA AL BORDE', 'PISA UNA BATERÍA', 'SALE AL ESPACIO'][ph]);
+  const S = 32, ox = 40, oy = 80;
+  c.fillStyle = TT.hot; c.fillRect(ox - 6, oy - 5, 5 * S + 12, 3);
+  ttTxt(c, 'BORDE', TS / 2, oy - 16, TT.hot, 9, 'center');
+  ttGrid(c, ox, oy, 5, 3, S);
+  const cells = [];
+  for (let d = 0; d < 3; d++) for (let u = 0; u < 5; u++) cells.push([u, d, LANZ_PATTERN[d][u]]);
+  cells.forEach(([u, d, ch], i) => {
+    if (ph > 0 || T >= i * 0.12) {
+      if (ch === 'm') ttWall(c, ox + u * S, oy + d * S, S);
+      if (ch === 'b') ttBat(c, ox + u * S, oy + d * S, S, ph === 2);
+    }
+  });
+  const rx = ox + 1 * S + S / 2;
+  if (ph === 1) {
+    ttRover(c, rx, oy + S / 2);
+    ttTxt(c, 'ROVER SOBRE BATERÍA', TS / 2, 176, TT.fg, 10, 'center');
+  }
+  if (ph === 2) {
+    const p = Math.min(1, (T - 4.5) / 2.5);
+    const ry = oy + S / 2 - p * 140;
+    c.strokeStyle = TT.fg; c.lineWidth = 1; c.setLineDash([3, 3]);
+    c.beginPath(); c.moveTo(rx, oy + S / 2); c.lineTo(rx, 40); c.stroke();
+    c.setLineDash([]);
+    ttRover(c, rx, Math.max(30, ry));
+  }
+  ttFoot(c, 'COSTE 50000 · SALE PERPENDICULAR', 224);
+}
+
+/* ---- Secuencia de tutoriales: WASD -> minería -> disparo (oleada 1) -> captura (oleada 2) ---- */
+const wasdTutPopup = createPopup({
+  id: 'wasdTut', title: 'MOVIMIENTO', desc: 'W A S D &middot; MUEVE EL ROVER',
+  size: 240, duration: 10, term: true, draw: drawWasdTut
+});
+const mineTutPopup = createPopup({
+  id: 'mineTut', title: 'MINERÍA', desc: 'P MINA &middot; CADA PULSACIÓN',
+  size: 240, duration: 12, term: true, draw: drawMineTut
+});
+const shootTutPopup = createPopup({
+  id: 'shootTut', title: 'DISPARO', desc: 'K DISPARA &middot; AL ENEMIGO',
+  size: 240, duration: 11, term: true, draw: drawShootTut
+});
+const trapTutPopup = createPopup({
+  id: 'trapTut', title: 'CAPTURA', desc: 'ENCIERRA AL BÁSICO &middot; EXPLOTA',
+  size: 240, duration: 12, term: true, draw: drawTrapTut
+});
+
+let tutStep = 1;   // 1 WASD, 2 minería (cerca de mina), 3 disparo (oleada 1), 4 captura (oleada 2), 0 fin
+
+function tutBusy() {
+  return [wasdTutPopup, mineTutPopup, shootTutPopup, trapTutPopup].some(p => p.phase !== 'idle');
+}
+
+function nearMineral() {
+  for (let dy = -3; dy <= 3; dy++)
+    for (let dx = -3; dx <= 3; dx++) {
+      const t = getTile(rover.tileX + dx, rover.tileY + dy);
+      if (t && t.t === 'mineral') return true;
+    }
+  return false;
+}
+
+function updateIntro(dt) {
+  if (!state || !state.started || tutStep === 0) return;
+  if (tutBusy()) return;
+  if (tutStep === 1) { showPopup(wasdTutPopup); tutStep = 2; }
+  else if (tutStep === 2 && nearMineral()) { showPopup(mineTutPopup); tutStep = 3; }
+  else if (tutStep === 3 && wave.number >= 1) { showPopup(shootTutPopup); tutStep = 4; }
+  else if (tutStep === 4 && wave.number >= 2) { showPopup(trapTutPopup); tutStep = 0; }
+}
+
+
+
+
+/* Captura: rodear, mantener, explota y da minerales */
+
+/* Sprites como en el juego: rover (cuerpo lleno, centro hueco y punto) y enemigo básico (cuerpo lleno, hueco central) */
+function ttRover(c, x, y) {
+  c.fillStyle = TT.fg; c.fillRect(x - 10, y - 10, 20, 20);
+  c.fillStyle = TT.bg; c.fillRect(x - 4, y - 4, 8, 8);
+  c.fillStyle = TT.fg; c.fillRect(x - 2, y - 2, 4, 4);
+}
+function ttEnemy(c, x, y, fx, fy) {
+  c.fillStyle = TT.fg; c.fillRect(x - 10, y - 10, 20, 20);
+  c.fillStyle = TT.bg; c.fillRect(x - 5, y - 5, 10, 10);
+  c.fillStyle = TT.fg;
+  if (fx !== 0) c.fillRect(x + fx * 13 - (fx < 0 ? 3 : 0), y - 1, 3, 2);
+  else c.fillRect(x - 1, y + fy * 13 - (fy < 0 ? 3 : 0), 2, 3);
+}
+/* Mineral como en el juego: cuadro contorneado con punto central */
+function ttMineral(c, x, y) {
+  c.strokeStyle = TT.fg; c.lineWidth = 2;
+  c.strokeRect(x - 13, y - 13, 26, 26);
+  c.fillStyle = TT.fg; c.fillRect(x - 3, y - 3, 6, 6);
+}
+
+/* 1) WASD: teclas en cruz (W arriba, A izq, S abajo, D der). El rover se mueve y se queda. */
+function drawWasdTut(c, animT) {
+  const T = animT % 8;
+  const ph = phaseOf(T, [0, 2, 4, 6]);
+  const dirs = [
+    { k: 'A', x: -1, y: 0, name: 'IZQUIERDA' },
+    { k: 'W', x: 0, y: -1, name: 'ARRIBA' },
+    { k: 'S', x: 0, y: 1, name: 'ABAJO' },
+    { k: 'D', x: 1, y: 0, name: 'DERECHA' }
+  ];
+  const d = dirs[ph];
+  const lt = T - ph * 2;
+  ttBg(c);
+  ttHead(c, ph + 1, d.k + '  ' + d.name);
+  const S = 24, ox = 60, oy = 60;
+  ttGrid(c, ox, oy, 5, 5, S);
+  const ccx = ox + 2.5 * S, ccy = oy + 2.5 * S;
+  const p = Math.min(1, lt / 0.6);
+  ttRover(c, ccx + d.x * 1.5 * S * p, ccy + d.y * 1.5 * S * p);
+  // Teclas en su sitio: W arriba, S abajo, A izquierda, D derecha
+  ttKey(c, 'W', 106, 36, 28, d.k === 'W');
+  ttKey(c, 'S', 106, 186, 28, d.k === 'S');
+  ttKey(c, 'A', 14, 110, 28, d.k === 'A');
+  ttKey(c, 'D', 198, 110, 28, d.k === 'D');
+  ttFoot(c, 'PULSA ' + d.k + ' · ' + d.name, 226);
+}
+
+/* 2) Minería: mineral real, 4 pulsaciones de P */
+
+/* 3) Disparo: rover contra enemigo básico real */
+function drawShootTut(c, animT) {
+  const T = animT % 4;
+  ttBg(c);
+  ttHead(c, 1, 'DISPARAR');
+  const S = 36, ox = 18, oy = 70;
+  ttGrid(c, ox, oy, 6, 3, S);
+  const ry = oy + S + S / 2;
+  const rx = ox + S + S / 2;
+  const ex = ox + 4 * S + S / 2;
+  ttRover(c, rx, ry);
+  if (T < 1.1) ttEnemy(c, ex, ry, -1, 0);
+  if (T >= 0.6 && T < 1.1) {
+    const p = (T - 0.6) / 0.5;
+    const bx = rx + 12 + p * (ex - rx - 24);
+    c.fillStyle = TT.fg; c.fillRect(bx, ry - 2, 8, 4);
+  }
+  if (T >= 1.1) {
+    const r = Math.min(1, (T - 1.1) / 0.9);
+    c.strokeStyle = TT.fg; c.lineWidth = 2; c.globalAlpha = 1 - r;
+    c.beginPath(); c.arc(ex, ry, 6 + r * 34, 0, Math.PI * 2); c.stroke();
+    c.globalAlpha = 1;
+  }
+  ttKey(c, 'K', 104, 184, 32, T < 0.6);
+  ttFoot(c, 'K DISPARA AL ENEMIGO', 226);
+}
+
+/* 4) Captura: rodear al básico real, mantener, explota y da minerales */
+function drawTrapTut(c, animT) {
+  const T = animT % 8;
+  const ph = phaseOf(T, [0, 2.5, 4.5]);
+  ttBg(c);
+  ttHead(c, ph + 1, ['RODEAR', 'MANTENER', 'EXPLOTA'][ph]);
+  const S = 28, ox = 50, oy = 46;
+  ttGrid(c, ox, oy, 5, 5, S);
+  const cx = ox + 2 * S + S / 2, cy = oy + 2 * S + S / 2;
+  const walls = [[ox + S, oy + 2 * S], [ox + 3 * S, oy + 2 * S], [ox + 2 * S, oy + S], [ox + 2 * S, oy + 3 * S]];
+  walls.forEach(([x, y], i) => { if (T >= i * 0.5) ttWall(c, x, y, S); });
+  if (T < 4.5) ttEnemy(c, cx, cy, 0, -1);
+  if (ph === 1) {
+    const p = Math.min(1, (T - 2.5) / 1.0);
+    c.strokeStyle = TT.fg; c.lineWidth = 2;
+    c.strokeRect(50, 186, 140, 10);
+    c.fillStyle = TT.fg; c.fillRect(52, 188, 136 * p, 6);
+    ttTxt(c, 'CAPTURANDO', TS / 2, 176, TT.fg, 10, 'center');
+  }
+  if (ph === 2) {
+    const r = Math.min(1, (T - 4.5) / 0.8);
+    c.strokeStyle = TT.fg; c.lineWidth = 2; c.globalAlpha = 1 - r * 0.7;
+    c.beginPath(); c.arc(cx, cy, 8 + r * 50, 0, Math.PI * 2); c.stroke();
+    c.globalAlpha = 1;
+    ttTxt(c, '+' + ENEMY_TRAP_REWARD, cx, cy - 24 - Math.max(0, (T - 5.3)) * 14, TT.hot, 20, 'center');
+  }
+  ttFoot(c, ph === 0 ? 'MUROS ALREDEDOR' : ph === 1 ? 'CAPTURA EN 1 s' : 'EXPLOTA Y DA MINERALES', 226);
+}
+
+/* Muro como en el juego: cuadro exterior sólido, anillo hueco y núcleo sólido */
+function ttWall(c, x, y, S) {
+  const k = S / 32;
+  c.fillStyle = TT.fg; c.fillRect(x + 1 * k, y + 1 * k, S - 2 * k, S - 2 * k);
+  c.fillStyle = TT.bg; c.fillRect(x + 6 * k, y + 6 * k, S - 12 * k, S - 12 * k);
+  c.fillStyle = TT.fg; c.fillRect(x + 10 * k, y + 10 * k, S - 20 * k, S - 20 * k);
+}
+/* Batería como en el juego: contorno con barra de energía interior */
+function ttBat(c, x, y, S, lit) {
+  const k = S / 32;
+  c.strokeStyle = lit ? TT.hot : TT.fg; c.lineWidth = 2;
+  c.strokeRect(x + 8 * k, y + 8 * k, S - 16 * k, S - 16 * k);
+  c.fillStyle = lit ? TT.hot : TT.fg;
+  c.fillRect(x + 11 * k, y + 11 * k, S - 22 * k, S - 22 * k);
+}
+
+/* Minería: el rover se acerca hasta tocar el mineral y pulsa P */
+function drawMineTut(c, animT) {
+  const T = animT % 7.5;
+  const S = 36, ox = 30, oy = 62;
+  const cx = (col) => ox + col * S + S / 2;
+  const ry = oy + S + S / 2;
+  const mx = cx(3);
+  const approach = T < 1.8;
+  ttBg(c);
+  ttHead(c, approach ? 1 : 2, approach ? 'ACÉRCATE' : 'PULSA P');
+  ttGrid(c, ox, oy, 6, 3, S);
+  const presses = approach ? 0 : Math.min(4, Math.floor((T - 1.8) / 0.55) + 1);
+  const mined = presses >= 4;
+  // Rover: avanza desde la izquierda hasta quedar pegado al mineral
+  const p = Math.min(1, T / 1.5);
+  const rx = approach ? cx(0) + (cx(2) - cx(0)) * p : cx(2);
+  ttRover(c, rx, ry);
+  if (!mined) ttMineral(c, mx, ry);
+  else {
+    const q = Math.min(1, (T - 2.4 - 1.5) / 1.2);
+    ttTxt(c, '+' + MINE_REWARD, mx, ry - 10 - Math.max(0, q) * 22, TT.hot, 18, 'center');
+  }
+  if (!approach && !mined) {
+    // Indicador de contacto entre el rover y el mineral
+    c.strokeStyle = TT.dim; c.lineWidth = 1; c.setLineDash([2, 3]);
+    c.beginPath(); c.moveTo(rx + 12, ry); c.lineTo(mx - 14, ry); c.stroke();
+    c.setLineDash([]);
+  }
+  for (let i = 0; i < 4; i++) {
+    c.strokeStyle = TT.fg; c.lineWidth = 1;
+    c.strokeRect(40 + i * 40, 160, 34, 12);
+    if (i < presses) { c.fillStyle = TT.fg; c.fillRect(42 + i * 40, 162, 30, 8); }
+  }
+  ttKey(c, 'P', 104, 184, 32, !approach && !mined && Math.floor(T * 4) % 2 === 0);
+  ttFoot(c, approach ? 'PEGADO AL MINERAL, SIN MUROS' : '4 PULSACIONES = +' + MINE_REWARD, 226);
+}
+
+/* ---- Tutorial de la empujadora (aparece a los 1000 minerales) ---- */
+let pusherUnlocked = false;
+const pusherTutPopup = createPopup({
+  id: 'pusherTut', title: 'EMPUJADORA', desc: 'COSTE 1000 &middot; EMPUJA A 4 CASILLAS',
+  size: 240, duration: 10, term: true, draw: drawPusherTut
+});
+
+
+/* Cada estructura tiene 4 cargas (sus baterías de esquina), encendidas al formarse.
+   - Empuja cada 0,5 s. Si el empuje anterior fue hace menos de 1 s, gasta una batería.
+   - Si lleva más de 1 s sin empujar, recarga una batería apagada por tick.
+   - Al apagarse las 4, bloquea 5 s y luego las enciende todas de golpe. */
+function updatePushers(dt) {
+  if (!pusherUnlocked && state.minerals >= PUSHER_TUT_AT) {
+    pusherUnlocked = true;
+    showPopup(pusherTutPopup);
+  }
+  pusherTimer -= dt;
+  if (pusherTimer > 0) return;
+  pusherTimer = PUSHER_TICK;
+  pusherTick++;
+
+  const seen = new Set();
+  for (const b of batteryList) {
+    if (!isPusherFormation(b.tx, b.ty)) continue;
+    const key = b.tx + ',' + b.ty;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!pusherPaid.has(key)) {
+      // Formación nueva: se paga 1000 una vez para activarla
+      if (state.minerals < PUSHER_COST) {
+        if (!pusherWaiting.has(key)) {
+          pusherWaiting.add(key);
+          flashAlert('EMPUJADORA NEEDS ' + PUSHER_COST);
+        }
+        continue;
+      }
+      spendMinerals(PUSHER_COST);
+      floaters.push({ x: (b.tx + 1) * TILE, y: b.ty * TILE, text: '-' + PUSHER_COST, life: 0, max: 1.6, scale: 5 });
+      pusherPaid.add(key);
+      pusherWaiting.delete(key);
+    }
+    let st = pusherState.get(key);
+    if (!st) {
+      st = { lit: [true, true, true, true], locked: 0, lastPush: -9999 };
+      pusherState.set(key, st);
+    }
+    if (!pusherClaimed.has(key)) {
+      pusherClaimed.add(key);
+      for (let y = b.ty - PUSHER_CLAIM_RADIUS; y <= b.ty + 2 + PUSHER_CLAIM_RADIUS; y++)
+        for (let x = b.tx - PUSHER_CLAIM_RADIUS; x <= b.tx + 2 + PUSHER_CLAIM_RADIUS; x++)
+          conquerTile(x, y);
+    }
+    if (st.locked > 0) {
+      st.locked--;
+      if (st.locked === 0) st.lit = [true, true, true, true];
+      continue;
+    }
+    const isPushTick = pusherTick % PUSHER_PUSH_TICKS === 0;
+    if (isPushTick && st.lit.some(Boolean)) {
+      if (pushEnemiesAround(b.tx + 1, b.ty + 1)) {
+        addRing((b.tx + 1) * TILE + TILE / 2, (b.ty + 1) * TILE + TILE / 2, TILE, (PUSHER_RANGE + 1) * TILE, PUSHER_WAVE_DUR);
+        if (pusherTick - st.lastPush < PUSHER_QUICK_TICKS) {
+          // Empuje a menos de 1 s del anterior: gasta una batería
+          for (let i = 3; i >= 0; i--) {
+            if (st.lit[i]) { st.lit[i] = false; break; }
+          }
+          if (!st.lit.some(Boolean)) st.locked = PUSHER_LOCK_TICKS;
+        }
+        st.lastPush = pusherTick;
+      }
+    } else if (pusherTick - st.lastPush >= PUSHER_QUICK_TICKS) {
+      // Más de 1 s sin empujar: recarga una batería apagada
+      for (let i = 0; i < 4; i++) {
+        if (!st.lit[i]) { st.lit[i] = true; break; }
+      }
+    }
+  }
+  for (const key of pusherState.keys()) {
+    if (!seen.has(key)) pusherState.delete(key);
+  }
+  for (const key of pusherClaimed) {
+    if (!seen.has(key)) pusherClaimed.delete(key);
+  }
+  for (const key of pusherPaid) {
+    if (!seen.has(key)) pusherPaid.delete(key);
+  }
+  for (const key of pusherWaiting) {
+    if (!seen.has(key)) pusherWaiting.delete(key);
+  }
+}
+
+/* Baterías de esquina: encendidas brillan; apagadas se oscurecen */
+function drawPushers() {
+  if (pusherState.size === 0) return;
+  ctx.save();
+  const corners = [[0, 0], [2, 0], [2, 2], [0, 2]];
+  const pulse = 0.6 + 0.4 * Math.sin(state.time * 8);
+  for (const [key, st] of pusherState) {
+    const [tx, ty] = key.split(',').map(Number);
+    for (let i = 0; i < 4; i++) {
+      const x = (tx + corners[i][0]) * TILE;
+      const y = (ty + corners[i][1]) * TILE;
+      if (st.lit[i]) {
+        ctx.fillStyle = 'rgba(255, 220, 60, ' + (0.35 + 0.3 * pulse).toFixed(3) + ')';
+        ctx.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+      } else {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+        ctx.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+/* Al superar el 50% de territorio: onda expansiva que pinta todo el mapa y regenera la vida */
+function updateGreenWave(dt) {
+  if (!territoryWon && conqueredPercent() > TERRITORY_WIN_PCT) {
+    territoryWon = true;
+    rover.health = MAX_HEALTH;
+    greenWave = { cx: MAP_SIZE / 2 - 0.5, cy: MAP_SIZE / 2 - 0.5, r: 0 };
+    showConquestBanner();
+  }
+  if (!greenWave) return;
+  const r0 = greenWave.r;
+  const r1 = r0 + GREEN_WAVE_SPEED * dt;
+  greenWave.r = r1;
+  for (let ty = 0; ty < WORLD_H; ty++) {
+    for (let tx = 0; tx < WORLD_W; tx++) {
+      const d = Math.hypot(tx - greenWave.cx, ty - greenWave.cy);
+      if (d >= r0 && d < r1) conquerTile(tx, ty);
+    }
+  }
+  // La onda mata a todos los enemigos que alcanza
+  for (const e of enemies) {
+    if (e.dead) continue;
+    const d = Math.hypot(e.tx - greenWave.cx, e.ty - greenWave.cy);
+    if (d < r1) killEnemy(e, false);
+  }
+  if (r1 > WORLD_W * 1.5) greenWave = null;
+}
+
+function showConquestBanner() {
+  const hud = document.getElementById('hud');
+  const old = document.getElementById('cqBanner');
+  if (old) old.remove();
+  const el = document.createElement('div');
+  el.id = 'cqBanner';
+  el.className = 'cq-banner';
+  el.innerHTML = '<div class="cq-title">TERRITORIO CONQUISTADO</div>';
+  sfx('congrats');
+  hud.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('cq-out');
+    setTimeout(() => el.remove(), 800);
+  }, 3600);
+}
+
+/* Borde de la onda muy resaltado: halo, anillo principal y dos anillos de estela */
+function drawGreenWave() {
+  if (!greenWave) return;
+  const x = (greenWave.cx + 0.5) * TILE;
+  const y = (greenWave.cy + 0.5) * TILE;
+  const r = greenWave.r * TILE;
+  if (r <= 0) return;
+  const pulse = 0.75 + 0.25 * Math.sin(state.time * 14);
+  ctx.save();
+  ctx.lineJoin = 'round';
+  // Estela: anillos secundarios hacia dentro
+  for (let k = 1; k <= 2; k++) {
+    const rr = r - k * 14;
+    if (rr <= 0) continue;
+    ctx.globalAlpha = 0.45 / k;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2); ctx.stroke();
+  }
+  // Halo oscuro para contraste sobre el terreno
+  ctx.globalAlpha = 0.6;
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 18;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  // Anillo principal brillante con resplandor
+  ctx.globalAlpha = pulse;
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 9;
+  ctx.shadowColor = '#fff';
+  ctx.shadowBlur = 28;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
+/* ---- LANZADERA: formación pegada a un borde del mapa ----
+   m = muro, b = batería, s = cualquier otra cosa (ni muro ni batería).
+   Patrón con el borde arriba (fila 0 tocando el borde):
+     mbbbm
+     smbms
+     ssmss
+   Válido en los 4 bordes por rotación/simetría. */
+const LANZ_PATTERN = ['mbbbm', 'smbms', 'ssmss'];
+const LANZ_TUT_AT = 50000;         // minerales que muestran el tutorial de la lanzadera
+const LANZ_COST = 50000;           // minerales para activar una lanzadera formada
+const LANZ_W = 5, LANZ_H = 3;
+let lanzaderas = [];
+const lanzaderaKeys = new Set();
+
+// u recorre el borde (0..4), d se aleja del borde hacia el interior (0..2)
+function lanzCell(side, x0, u, d, ox) {
+  switch (side) {
+    case 'top':    return [ox + x0 + u, d];
+    case 'bottom': return [ox + x0 + u, MAP_SIZE - 1 - d];
+    case 'left':   return [ox + d, x0 + u];
+    case 'right':  return [ox + MAP_SIZE - 1 - d, x0 + u];
+  }
+}
+
+function matchLanzadera(side, x0, ox) {
+  const bats = [];
+  for (let d = 0; d < LANZ_H; d++) {
+    for (let u = 0; u < LANZ_W; u++) {
+      const [x, y] = lanzCell(side, x0, u, d, ox);
+      const t = getTile(x, y);
+      const want = LANZ_PATTERN[d][u];
+      if (want === 'm') { if (!t || t.t !== 'wall') return null; }
+      else if (want === 'b') { if (!t || t.t !== 'battery') return null; bats.push([x, y]); }
+      else { if (t && (t.t === 'wall' || t.t === 'battery')) return null; }
+    }
+  }
+  return bats;
+}
+
+function updateLanzaderas() {
+  if (!lanzaderaUnlocked && state.minerals >= LANZ_TUT_AT) {
+    lanzaderaUnlocked = true;
+    showPopup(lanzaderaTutPopup);
+  }
+  lanzaderas = [];
+  const found = new Set();
+  const sides = ['top', 'bottom', 'left', 'right'];
+  const origins = [0, STATION_OFFSET_X];   // estación 1 y estación 2
+  for (const ox of origins)
+  for (const side of sides) {
+    for (let x0 = 0; x0 + LANZ_W <= MAP_SIZE; x0++) {
+      const bats = matchLanzadera(side, x0, ox);
+      if (!bats) continue;
+      const key = ox + ':' + side + ':' + x0;
+      found.add(key);
+      const box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+      for (let d = 0; d < LANZ_H; d++)
+        for (let u = 0; u < LANZ_W; u++) {
+          const [cx, cy] = lanzCell(side, x0, u, d, ox);
+          box.minX = Math.min(box.minX, cx); box.maxX = Math.max(box.maxX, cx);
+          box.minY = Math.min(box.minY, cy); box.maxY = Math.max(box.maxY, cy);
+        }
+      if (!lanzaderaKeys.has(key)) {
+        lanzaderaKeys.add(key);
+        flashAlert('LANZADERA');
+      }
+      if (!lanzaderaPaid.has(key)) {
+        // Formación nueva: se paga 50000 una vez para activarla
+        if (state.minerals < LANZ_COST) {
+          if (!lanzaderaWaiting.has(key)) {
+            lanzaderaWaiting.add(key);
+            flashAlert('LANZADERA NEEDS ' + LANZ_COST);
+          }
+          continue;
+        }
+        spendMinerals(LANZ_COST);
+        floaters.push({ x: (box.minX + box.maxX + 1) / 2 * TILE, y: box.minY * TILE, text: '-' + LANZ_COST, life: 0, max: 1.6, scale: 5 });
+        lanzaderaPaid.add(key);
+        lanzaderaWaiting.delete(key);
+      }
+      lanzaderas.push({ key, side, bats, box });
+    }
+  }
+  for (const key of lanzaderaKeys) {
+    if (!found.has(key)) lanzaderaKeys.delete(key);
+  }
+  for (const key of lanzaderaPaid) {
+    if (!found.has(key)) lanzaderaPaid.delete(key);
+  }
+  for (const key of lanzaderaWaiting) {
+    if (!found.has(key)) lanzaderaWaiting.delete(key);
+  }
+}
+
+function drawLanzaderas() {
+  if (lanzaderas.length === 0) return;
+  const pulse = 0.5 + 0.5 * Math.sin(state.time * 6);
+  ctx.save();
+  for (const l of lanzaderas) {
+    for (const [x, y] of l.bats) {
+      ctx.fillStyle = 'rgba(255, 220, 60, ' + (0.45 + 0.35 * pulse).toFixed(3) + ')';
+      ctx.fillRect(x * TILE + 3, y * TILE + 3, TILE - 6, TILE - 6);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fillRect(x * TILE + 9, y * TILE + 9, TILE - 18, TILE - 18);
+    }
+  }
+  ctx.restore();
+}
+
+/* ---- Lanzadera y gravedad cero ----
+   Al estar el rover dentro de la zona de una lanzadera sale despedido hacia fuera.
+   En el espacio no hay gravedad: se mueve por inercia. Disparar le empuja en sentido contrario. */
+const SPACE_RECOIL = 150;   // px/s por disparo
+const SPACE_DRAG = 0.05;    // fracción de velocidad que pierde por segundo (casi nula)
+const LAUNCH_SPEED = 260;   // px/s al salir de la lanzadera
+const LAUNCH_DIR = { top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } };
+
+function checkLanzaderaLaunch() {
+  if (!rover || rover.space) return;
+  // Zona de baterías: el rover se posiciona encima de una batería de la lanzadera
+  for (const l of lanzaderas) {
+    for (const [bx, by] of l.bats) {
+      if (rover.tileX === bx && rover.tileY === by) {
+        launchRover(l.side);
+        return;
+      }
+    }
+  }
+}
+
+function launchRover(side) {
+  const dir = LAUNCH_DIR[side];
+  rover.space = true;
+  rover.spaceOut = false; // aún no ha salido de la estación
+  rover.vx = dir.x * LAUNCH_SPEED;
+  rover.vy = dir.y * LAUNCH_SPEED;
+  facing = { x: -dir.x, y: -dir.y };
+  addRing(rover.x, rover.y, 6, 80);
+  state.shake = Math.min(state.shake + 14, 28);
+  sfx('waveIntense');
+  flashAlert('LANZADO');
+}
+
+function updateSpace(dt) {
+  // Las teclas de movimiento solo apuntan: el rover no se mueve así
+  const d = activeDir();
+  if (d) facing = { x: DIRVEC[d].x, y: DIRVEC[d].y };
+
+  const ox = rover.x, oy = rover.y;
+  rover.x += rover.vx * dt;
+  rover.y += rover.vy * dt;
+  const k = Math.max(0, 1 - SPACE_DRAG * dt);
+  rover.vx *= k; rover.vy *= k;
+
+  const tx = Math.floor(rover.x / TILE);
+  const ty = Math.floor(rover.y / TILE);
+  rover.tileX = tx;
+  rover.tileY = ty;
+  // Hasta salir de la estación no se puede volver a entrar: evita el bucle de relanzamiento
+  if (!inBounds(tx, ty)) { rover.spaceOut = true; return; }
+  if (!rover.spaceOut) return;
+  {
+    // Entrando en una estación: los minerales bloquean; muros y baterías no
+    const t = getTile(tx, ty);
+    if (t && t.t === 'mineral') {
+      rover.x = ox; rover.y = oy;
+      rover.vx = -rover.vx * 0.5; rover.vy = -rover.vy * 0.5;
+      return;
+    }
+    // Casilla libre: vuelve a la rejilla
+    rover.space = false;
+    rover.vx = 0; rover.vy = 0;
+    rover.tileX = tx; rover.tileY = ty;
+    rover.x = tx * TILE + TILE / 2;
+    rover.y = ty * TILE + TILE / 2;
+    conquerTile(tx, ty);
+    ensureChunksAround(tx, ty);
+  }
 }
 
 /* ================================================================
@@ -1871,11 +3221,21 @@ function update(dt) {
   spawnDebrisTick(dt);
 
   updateShield(dt, inNight);
+  updateReactors(dt);
+  updateIntro(dt);
+  updatePushers(dt);
+  updateGreenWave(dt);
+  updateLanzaderas();
+  checkLanzaderaLaunch();
   updateWaves(dt);
   updateDebris(dt);
   updateProjectiles(dt);
   updateEnemies(dt);
   updateParticles(dt);
+  updateFloaters(dt);
+  updateMineralAnim(dt);
+  updateSpendSparks(dt);
+  updateDepleteFx(dt);
 
   state.flash = Math.max(0, state.flash - dt * 3.2);
   state.shake = Math.max(0, state.shake - dt * 32);
@@ -1913,7 +3273,18 @@ function updateHUD() {
 
   if (state.minerals !== lastMinerals) {
     lastMinerals = state.minerals;
-    document.getElementById('hMinerals').textContent = state.minerals;
+    mineralTopEl.textContent = state.minerals;
+  }
+  const cPct = conqueredPercent();
+  if (cPct !== lastConquered) {
+    lastConquered = cPct;
+    const tEl = document.getElementById('hTerritoryTop');
+    if (tEl) tEl.textContent = cPct.toFixed(2) + '%';
+  }
+  const mode = isSlowMode() ? 'SLOW' : 'NORMAL';
+  if (mode !== lastMode) {
+    lastMode = mode;
+    document.getElementById('hMode').textContent = mode;
   }
   if (rover.shield !== lastShield) {
     lastShield = rover.shield;
@@ -2177,6 +3548,35 @@ function sfx(name) {
   if (!AU.ready || AU.muted) return;
   const t = AU.ctx.currentTime;
   switch (name) {
+    case 'congrats': {
+      // Fanfarria chiptune en menor: arpegio de onda cuadrada + bajo de triángulo
+      const lead = [
+        [220, 0.00, 0.14], [262, 0.14, 0.14], [330, 0.28, 0.14], [440, 0.42, 0.20],
+        [392, 0.66, 0.14], [440, 0.80, 0.14], [523, 0.94, 0.14], [659, 1.08, 0.42],
+        [587, 1.56, 0.14], [659, 1.70, 0.14], [784, 1.84, 0.14], [880, 1.98, 0.70]
+      ];
+      for (const [f, at, d] of lead) {
+        const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+        o.type = 'square';
+        o.frequency.setValueAtTime(f, t + at);
+        g.gain.setValueAtTime(0.0001, t + at);
+        g.gain.linearRampToValueAtTime(0.09, t + at + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.001, t + at + d);
+        o.connect(g); g.connect(AU.sfxG);
+        o.start(t + at); o.stop(t + at + d + 0.02);
+      }
+      const bass = [[110, 0.00], [110, 0.56], [98, 1.12], [131, 1.56], [110, 2.00]];
+      for (const [f, at] of bass) {
+        const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(f, t + at);
+        g.gain.setValueAtTime(0.18, t + at);
+        g.gain.exponentialRampToValueAtTime(0.001, t + at + 0.45);
+        o.connect(g); g.connect(AU.sfxG);
+        o.start(t + at); o.stop(t + at + 0.5);
+      }
+      break;
+    }
     case 'mineStart': {
       const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
       o.type = 'square';
@@ -2196,6 +3596,59 @@ function sfx(name) {
       g.gain.linearRampToValueAtTime(0.13, t + 0.01);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
       o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.3);
+      break;
+    }
+    case 'moveNormal': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(330, t);
+      o.frequency.exponentialRampToValueAtTime(262, t + 0.05);
+      g.gain.setValueAtTime(0.04, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.08);
+      break;
+    }
+    case 'moveSlow': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(170, t);
+      o.frequency.exponentialRampToValueAtTime(110, t + 0.14);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.16);
+      noiseBurst(t, 0.05, 0.05, 900);
+      break;
+    }
+    case 'noResource': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'square';
+      o.frequency.setValueAtTime(140, t);
+      o.frequency.exponentialRampToValueAtTime(90, t + 0.12);
+      g.gain.setValueAtTime(0.08, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 0.16);
+      break;
+    }
+    case 'energyDrain': {
+      const o = AU.ctx.createOscillator(), g = AU.ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(880, t);
+      o.frequency.exponentialRampToValueAtTime(42, t + 1.1);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 1.15);
+      o.connect(g); g.connect(AU.sfxG); o.start(t); o.stop(t + 1.2);
+      const l = AU.ctx.createOscillator(), lg = AU.ctx.createGain();
+      l.type = 'square';
+      l.frequency.setValueAtTime(18, t);
+      lg.gain.setValueAtTime(0.0001, t);
+      lg.gain.linearRampToValueAtTime(0.09, t + 0.05);
+      lg.gain.exponentialRampToValueAtTime(0.001, t + 1.1);
+      l.connect(lg); lg.connect(AU.sfxG); l.start(t); l.stop(t + 1.15);
+      for (let i = 0; i < 6; i++) {
+        noiseBurst(t + 0.1 + i * 0.13, 0.05, 0.07, 2400 + Math.random() * 2000);
+      }
       break;
     }
     case 'wall': {
@@ -2292,34 +3745,84 @@ function sfx(name) {
 /* ================================================================
    RENDERING
    ================================================================ */
-function drawBackground(camX) {
+function drawBackground(camX, camY) {
+  // Espacio exterior negro con estrellas
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, vw, vh);
 
+  const M = 2400;
+  const offX = camX * 0.15, offY = camY * 0.15;
+  ctx.fillStyle = '#ffffff';
+  for (let i = 0; i < stars.length; i++) {
+    const s = stars[i];
+    let x = (s.x - offX) % M;
+    let y = (s.y - offY) % M;
+    if (x < 0) x += M;
+    if (y < 0) y += M;
+    if (x > vw || y > vh) continue;
+    ctx.globalAlpha = s.a * 0.7;
+    ctx.fillRect(x | 0, y | 0, s.s, s.s);
+  }
+  ctx.globalAlpha = 1;
+
+  const mapW = WORLD_W * TILE;
+  const mapH = WORLD_H * TILE;
   const viewLeft = camX - vw / 2;
   const viewRight = camX + vw / 2;
-  const k0 = bandAt(viewLeft) - 1;
-  const k1 = bandAt(viewRight) + 1;
+  const viewTop = camY - vh / 2;
+  const viewBottom = camY + vh / 2;
+
+  const mapClipL = Math.max(viewLeft, 0);
+  const mapClipR = Math.min(viewRight, mapW);
+  const mapClipT = Math.max(viewTop, 0);
+  const mapClipB = Math.min(viewBottom, mapH);
+  if (mapClipR <= mapClipL || mapClipB <= mapClipT) return;
+
+  const msL = mapClipL - viewLeft;
+  const msT = mapClipT - viewTop;
+  const msW = mapClipR - mapClipL;
+  const msH = mapClipB - mapClipT;
+
+  // Zona noche gris dentro del mapa
+  ctx.fillStyle = '#555555';
+  ctx.fillRect(msL, msT, msW, msH);
+
+  // Bandas diurnas blancas dentro del mapa
+  const k0 = bandAt(mapClipL) - 1;
+  const k1 = bandAt(mapClipR) + 1;
 
   for (let k = k0; k <= k1; k++) {
     if ((k & 1) === 1) continue;
     const wL = BAND_OFFSET + k * BAND_WIDTH - state.time * BAND_SPEED;
     const wR = wL + BAND_WIDTH;
-    const clipL = Math.max(viewLeft, wL);
-    const clipR = Math.min(viewRight, wR);
+    const clipL = Math.max(mapClipL, wL);
+    const clipR = Math.min(mapClipR, wR);
     if (clipR <= clipL) continue;
     const sL = clipL - viewLeft;
     const sR = clipR - viewLeft;
-    ctx.fillStyle = '#d8d8d8';
-    ctx.fillRect(sL, 0, sR - sL, vh);
+    ctx.fillStyle = '#ece8de';
+    ctx.fillRect(sL, msT, sR - sL, msH);
   }
 }
 
 function drawStars(camX, camY) {
+  const mapW = WORLD_W * TILE;
+  const mapH = WORLD_H * TILE;
   const viewLeft = camX - vw / 2;
   const viewRight = camX + vw / 2;
-  const k0 = bandAt(viewLeft) - 1;
-  const k1 = bandAt(viewRight) + 1;
+  const viewTop = camY - vh / 2;
+  const viewBottom = camY + vh / 2;
+
+  const mapClipL = Math.max(viewLeft, 0);
+  const mapClipR = Math.min(viewRight, mapW);
+  const mapClipT = Math.max(viewTop, 0);
+  const mapClipB = Math.min(viewBottom, mapH);
+  if (mapClipR <= mapClipL || mapClipB <= mapClipT) return;
+
+  const msT = mapClipT - viewTop;
+  const msH = mapClipB - mapClipT;
+  const k0 = bandAt(mapClipL) - 1;
+  const k1 = bandAt(mapClipR) + 1;
 
   const M = 2400;
   const offX = camX * 0.15, offY = camY * 0.15;
@@ -2328,15 +3831,15 @@ function drawStars(camX, camY) {
     if ((k & 1) === 0) continue;
     const wL = BAND_OFFSET + k * BAND_WIDTH - state.time * BAND_SPEED;
     const wR = wL + BAND_WIDTH;
-    const clipL = Math.max(viewLeft, wL);
-    const clipR = Math.min(viewRight, wR);
+    const clipL = Math.max(mapClipL, wL);
+    const clipR = Math.min(mapClipR, wR);
     if (clipR <= clipL) continue;
     const sL = clipL - viewLeft;
     const sR = clipR - viewLeft;
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(sL, 0, sR - sL, vh);
+    ctx.rect(sL, msT, sR - sL, msH);
     ctx.clip();
 
     for (let i = 0; i < stars.length; i++) {
@@ -2397,6 +3900,12 @@ function drawGrid(camX, camY) {
   }
 }
 
+/* Hueco entre estaciones: espacio negro, como el del exterior */
+function drawVoidGap(camX, camY) {
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(MAP_SIZE * TILE, camY - vh, STATION_GAP * TILE, vh * 2);
+}
+
 function drawBorder(camX, camY) {
   const viewLeft = camX - vw / 2 - 80;
   const viewRight = camX + vw / 2 + 80;
@@ -2448,10 +3957,15 @@ function drawTiles(camX, camY) {
   const right = camX + vw / 2 + TILE;
   const top = camY - vh / 2 - TILE;
   const bottom = camY + vh / 2 + TILE;
-  const tx0 = Math.floor(left / TILE);
-  const tx1 = Math.floor(right / TILE);
-  const ty0 = Math.floor(top / TILE);
-  const ty1 = Math.floor(bottom / TILE);
+  const tx0 = Math.max(0, Math.floor(left / TILE));
+  const tx1 = Math.min(WORLD_W - 1, Math.floor(right / TILE));
+  const ty0 = Math.max(0, Math.floor(top / TILE));
+  const ty1 = Math.min(MAP_SIZE - 1, Math.floor(bottom / TILE));
+
+  ctx.strokeStyle = isNightAt(camX) ? '#ffffff' : '#000000';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(0, 0, MAP_SIZE * TILE, MAP_SIZE * TILE);
+  ctx.strokeRect(STATION_OFFSET_X * TILE, 0, MAP_SIZE * TILE, MAP_SIZE * TILE); // estación 2
 
   for (let ty = ty0; ty <= ty1; ty++) {
     for (let tx = tx0; tx <= tx1; tx++) {
@@ -2678,24 +4192,82 @@ function drawRover() {
   }
 
   const blink = rover.invulT > 0 && Math.floor(state.time * 18) % 2 === 0;
-  ctx.globalAlpha = blink ? 0.2 : 1;
+  // Escudo bajo: el propio rover parpadea (lento <4, rápido en 0)
+  let lowAlpha = 1;
+  if (rover.shield <= 0) lowAlpha = Math.floor(state.time * 12) % 2 === 0 ? 0.2 : 1;
+  else if (rover.shield < 4) lowAlpha = Math.floor(state.time * 3) % 2 === 0 ? 0.2 : 1;
+  const baseAlpha = blink ? 0.2 : lowAlpha;
+  ctx.globalAlpha = baseAlpha;
 
+  // Cuerpo limpio del rover sin contador central
   ctx.fillStyle = night ? '#ffffff' : '#000000';
   ctx.fillRect(rx - ROVER_HALF, ry - ROVER_HALF, ROVER_HALF * 2, ROVER_HALF * 2);
-
-  const n = String(state.minerals);
   ctx.fillStyle = night ? '#000000' : '#ffffff';
-  ctx.font = 'bold ' + (n.length > 2 ? 9 : 12) + 'px "Courier New", monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(n, rx, ry + 1);
+  ctx.fillRect(rx - 4, ry - 4, 8, 8);
 
   ctx.fillStyle = night ? '#ffffff' : '#000000';
-  ctx.globalAlpha = blink ? 0.2 : 0.85;
+  ctx.globalAlpha = blink ? 0.2 : 0.85 * baseAlpha;
   if (facing.x !== 0)
     ctx.fillRect(rx + facing.x * (ROVER_HALF + 1) - (facing.x < 0 ? 3 : 0), ry - 1, 3, 2);
   else
     ctx.fillRect(rx - 1, ry + facing.y * (ROVER_HALF + 1) - (facing.y < 0 ? 3 : 0), 2, 3);
+  ctx.globalAlpha = 1;
+}
+
+/* Agotamiento de energía: anillos que se contraen, líneas que caen y destellos */
+function drawDepleteFx() {
+  if (!depleteFx) return;
+  const p = depleteFx.t / depleteFx.dur;
+  const rx = rover.x, ry = rover.y;
+  const strobe = Math.floor(state.time * 30) % 2 === 0;
+  const alpha = 1 - p;
+
+  for (let i = 0; i < 5; i++) {
+    const phase = (p * 2.2 + i * 0.2) % 1;
+    const r = 150 * (1 - phase) + 14;
+    ctx.globalAlpha = alpha * (1 - phase) * 0.95;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = strobe ? '#ffffff' : '#000000';
+    ctx.strokeRect(rx - r, ry - r, r * 2, r * 2);
+  }
+
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 14; i++) {
+    const ang = (i / 14) * Math.PI * 2 + 0.3;
+    const far = 120 + ((i * 37) % 40);
+    const fall = (p * 1.6 + i * 0.07) % 1;
+    const r1 = far * (1 - fall);
+    const r2 = r1 + 14;
+    ctx.globalAlpha = alpha * 0.9;
+    ctx.strokeStyle = strobe ? '#ffffff' : '#000000';
+    ctx.beginPath();
+    ctx.moveTo(rx + Math.cos(ang) * r1, ry + Math.sin(ang) * r1);
+    ctx.lineTo(rx + Math.cos(ang) * r2, ry + Math.sin(ang) * r2);
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = alpha * (strobe ? 0.7 : 0.15);
+  ctx.fillStyle = strobe ? '#ffffff' : '#000000';
+  ctx.fillRect(rx - 30, ry - 30, 60, 60);
+  ctx.globalAlpha = 1;
+}
+
+function drawFloaters() {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const f of floaters) {
+    const p = f.life / f.max;
+    const night = isNightAt(f.x);
+    const y = f.y - 26 - p * 40;
+    const sc = f.scale || 1;
+    ctx.font = 'bold ' + Math.round(13 * sc) + 'px "Courier New", monospace';
+    ctx.globalAlpha = 1 - p;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = night ? '#000000' : '#ffffff';
+    ctx.strokeText(f.text, f.x, y);
+    ctx.fillStyle = night ? '#ffffff' : '#000000';
+    ctx.fillText(f.text, f.x, y);
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -2743,27 +4315,52 @@ function drawBreach() {
   ctx.fillText('SHIELD BREACH', vw / 2, vh / 2);
 }
 
+function drawConquered(camX, camY) {
+  if (conqueredCount === 0) return;
+  const tx0 = Math.max(0, Math.floor((camX - vw / 2 - TILE) / TILE));
+  const tx1 = Math.min(WORLD_W - 1, Math.floor((camX + vw / 2 + TILE) / TILE));
+  const ty0 = Math.max(0, Math.floor((camY - vh / 2 - TILE) / TILE));
+  const ty1 = Math.min(MAP_SIZE - 1, Math.floor((camY + vh / 2 + TILE) / TILE));
+  ctx.fillStyle = 'rgba(95, 130, 105, 0.32)';
+  for (let ty = ty0; ty <= ty1; ty++) {
+    const row = ty * WORLD_W;
+    const py = ty * TILE;
+    for (let tx = tx0; tx <= tx1; tx++) {
+      if (conquered[row + tx]) {
+        ctx.fillRect(tx * TILE, py, TILE, TILE);
+      }
+    }
+  }
+}
+
 function render() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   const shx = state.shake > 0 ? (Math.random() - 0.5) * state.shake : 0;
   const shy = state.shake > 0 ? (Math.random() - 0.5) * state.shake : 0;
 
-  drawBackground(cam.x + shx);
-  drawStars(cam.x + shx, cam.y + shy);
+  drawBackground(cam.x + shx, cam.y + shy);
 
   ctx.save();
   ctx.translate(Math.round(vw / 2 - cam.x - shx), Math.round(vh / 2 - cam.y - shy));
 
+  drawConquered(cam.x, cam.y);
   drawGrid(cam.x, cam.y);
+  drawVoidGap(cam.x, cam.y);
   drawBorder(cam.x, cam.y);
   drawTiles(cam.x, cam.y);
+  drawReactors();
+  drawPushers();
+  drawLanzaderas();
+  drawGreenWave();
   drawDebris();
   drawProjectiles();
   drawEnemies();
   drawRover();
+  drawDepleteFx();
   drawParticles();
   drawRings();
+  drawFloaters();
 
   ctx.restore();
 
@@ -2789,6 +4386,9 @@ function loop(ts) {
   if (state && state.started && !state.over) update(dt);
   else if (state && state.started && state.over) {
     updateParticles(dt);
+    updateFloaters(dt);
+    updateMineralAnim(dt);
+    updateSpendSparks(dt);
     state.flash = Math.max(0, state.flash - dt * 3.2);
     state.shake = Math.max(0, state.shake - dt * 32);
     if (alertTimer > 0) {
@@ -2796,6 +4396,7 @@ function loop(ts) {
       if (alertTimer <= 0) document.getElementById('alert').classList.remove('show');
     }
   }
+  updatePopups(dt);
   render();
   requestAnimationFrame(loop);
 }
